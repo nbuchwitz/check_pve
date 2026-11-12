@@ -1088,9 +1088,15 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/storage")
         data = self.request(url)
 
-        if not any(s["storage"] == name for s in data):
+        storage = next((s for s in data if s["storage"] == name), None)
+        if storage is None:
             self.check_result = CheckState.CRITICAL
             self.check_message = f"Storage '{name}' doesn't exist on node '{self.options.node}'"
+            return
+
+        if not storage.get("active", 1):
+            self.check_result = CheckState.CRITICAL
+            self.check_message = f"Storage '{name}' is inactive on node '{self.options.node}'"
             return
 
         url = self.get_url(f"nodes/{self.options.node}/storage/{name}/status")
