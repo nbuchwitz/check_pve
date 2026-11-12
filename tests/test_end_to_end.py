@@ -63,6 +63,16 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             id="vm on wrong node with usage below thresholds",
         ),
         pytest.param(
+            "-m storage -n n1 --name nfs",
+            {
+                "nodes/n1/storage": [{"storage": "nfs", "active": 0}],
+                "nodes/n1/storage/nfs/status": {"active": 0, "used": 0, "total": 0},
+            },
+            2,
+            "is inactive",
+            id="offline storage",
+        ),
+        pytest.param(
             "-m cluster",
             {"cluster/status": [{"unexpected": "data"}]},
             3,
