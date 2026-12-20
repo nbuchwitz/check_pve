@@ -201,6 +201,9 @@ class CheckPVE:
         except requests.exceptions.ConnectTimeout:
             self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Connection timeout")
             return None
+        except requests.exceptions.ReadTimeout:
+            self.output(CheckState.UNKNOWN, "PVE API did not respond in time")
+            return None
         except requests.exceptions.SSLError:
             self.output(
                 CheckState.UNKNOWN, "Could not connect to PVE API: Certificate validation failed"
@@ -1774,6 +1777,13 @@ class CheckPVE:
             self.__headers["Authorization"] = f"PVEAPIToken={token}"
 
 
+def main() -> None:
+    """Run the check and report unexpected errors as UNKNOWN."""
+    try:
+        CheckPVE().check()
+    except Exception as e:
+        CheckPVE.output(CheckState.UNKNOWN, f"Unexpected error: {type(e).__name__}: {e}")
+
+
 if __name__ == "__main__":
-    pve = CheckPVE()
-    pve.check()
+    main()
