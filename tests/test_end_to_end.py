@@ -10,9 +10,38 @@ import pytest
 from check_pve import main
 
 
+def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
+    """Build the API response for one enabled service."""
+    return {
+        "nodes/n1/services": [
+            {
+                "name": name,
+                "desc": name,
+                "state": state,
+                "active-state": active_state,
+                "unit-state": "enabled",
+            }
+        ]
+    }
+
+
 @pytest.mark.parametrize(
     "args, api, exit_code, expected_output",
     [
+        pytest.param(
+            "-m services -n n1",
+            service("pveproxy", "failed", "failed"),
+            2,
+            "pveproxy",
+            id="crashed service",
+        ),
+        pytest.param(
+            "-m services -n n1",
+            service("corosync", "dead", "inactive"),
+            0,
+            "All services are running",
+            id="corosync on standalone node",
+        ),
         pytest.param(
             "-m cluster",
             {"cluster/status": [{"unexpected": "data"}]},
