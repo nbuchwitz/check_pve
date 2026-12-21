@@ -303,6 +303,8 @@ class CheckPVE:
         found = False
         for vm in data:
             if idx in (vm.get("name", None), vm.get("vmid", None)):
+                # Missing if there is no status data, e.g. on an offline node
+                vm_name = vm.get("name", idx)
                 status_result = CheckState.OK
 
                 # Check if VM (default) or LXC
@@ -312,20 +314,20 @@ class CheckPVE:
 
                 if vm["status"] != expected_state:
                     self.check_message = (
-                        f"{vm_type} '{vm['name']}' is {vm['status']} (expected: {expected_state})"
+                        f"{vm_type} '{vm_name}' is {vm['status']} (expected: {expected_state})"
                     )
                     if not self.options.ignore_vm_status:
                         status_result = CheckState.CRITICAL
                 else:
                     if self.options.node and self.options.node != vm["node"]:
                         self.check_message = (
-                            f"{vm_type} '{vm['name']}' is {expected_state}, "
+                            f"{vm_type} '{vm_name}' is {expected_state}, "
                             f"but located on node '{vm['node']}' instead of '{self.options.node}'"
                         )
                         status_result = CheckState.WARNING
                     else:
                         self.check_message = (
-                            f"{vm_type} '{vm['name']}' is {expected_state} on node '{vm['node']}'"
+                            f"{vm_type} '{vm_name}' is {expected_state} on node '{vm['node']}'"
                         )
 
                 self.check_result = status_result
