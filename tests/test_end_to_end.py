@@ -9,6 +9,19 @@ import pytest
 
 from check_pve import main
 
+VM = {
+    "type": "qemu",
+    "name": "web",
+    "vmid": 100,
+    "node": "n1",
+    "status": "running",
+    "cpu": 0.1,
+    "mem": 1,
+    "maxmem": 10,
+    "disk": 0,
+    "maxdisk": 10,
+}
+
 
 def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
     """Build the API response for one enabled service."""
@@ -41,6 +54,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             0,
             "All services are running",
             id="corosync on standalone node",
+        ),
+        pytest.param(
+            "-m vm -n n2 --name web -w 50",
+            {"cluster/resources": [VM]},
+            1,
+            "instead of 'n2'",
+            id="vm on wrong node with usage below thresholds",
         ),
         pytest.param(
             "-m cluster",
