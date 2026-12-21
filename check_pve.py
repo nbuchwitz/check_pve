@@ -487,11 +487,10 @@ class CheckPVE:
 
         failed = {}
         for service in data:
-            if (
-                service["state"] != "running"
-                and service.get("active-state", "active") == "active"
-                and service["name"] not in self.options.ignore_services
-            ):
+            if service["name"] in self.options.ignore_services:
+                continue
+
+            if self._is_service_failed(service):
                 failed[service["name"]] = service["desc"]
 
         if failed:
@@ -502,6 +501,21 @@ class CheckPVE:
             self.check_message = message
         else:
             self.check_message = "All services are running"
+
+    @staticmethod
+    def _is_service_failed(service: Dict[str, str]) -> bool:
+        # "success" is a finished oneshot service
+        if service["state"] in ("running", "success"):
+            return False
+
+        if service.get("active-state", "active") in ("active", "failed"):
+            return True
+
+        # Enabled, but not started on nodes without a cluster
+        if service["name"] == "corosync":
+            return False
+
+        return service.get("unit-state") in ("enabled", "enabled-runtime")
 
     def check_subscription(self) -> None:
         """Check subscription status on Proxmox VE node."""
