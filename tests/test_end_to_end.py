@@ -2,6 +2,7 @@
 
 import shlex
 import sys
+import time
 from typing import Any, Dict
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +10,7 @@ import pytest
 
 from check_pve import main
 
+NOW = int(time.time())
 VM = {
     "type": "qemu",
     "name": "web",
@@ -71,6 +73,17 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             2,
             "is inactive",
             id="offline storage",
+        ),
+        pytest.param(
+            "-m snapshot-age --name db -c 10",
+            {
+                "cluster/resources": [VM, {**VM, "name": "db", "vmid": 101}],
+                "nodes/n1/qemu/100/snapshot": [{"name": "old", "snaptime": NOW - 999}],
+                "nodes/n1/qemu/101/snapshot": [{"name": "current"}],
+            },
+            0,
+            "No snapshots of 'db'",
+            id="old snapshot of another vm",
         ),
         pytest.param(
             "-m cluster",
