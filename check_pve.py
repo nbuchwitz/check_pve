@@ -1224,12 +1224,17 @@ class CheckPVE:
             vm_name = vm.get("name", None)
             vm_id = vm.get("vmid", None)
 
+            if idx and idx not in (vm_name, vm_id):
+                continue
+
             if not self.options.node:
                 node_name = vm.get("node", None)
             else:
                 node_name = self.options.node
             if node_name != vm.get("node", None):
                 continue
+
+            found = True
             url = self.get_url(f"nodes/{node_name}/{vm_type}/{vm_id}/snapshot")
             data = self.request(url)
 
@@ -1251,10 +1256,6 @@ class CheckPVE:
                     criticals.append([vm_id, vm_name, snapshot_name, snapshot_time])
                 elif threshold_warning is not None and snapshot_age > int(threshold_warning.value):
                     warnings.append([vm_id, vm_name, snapshot_name, snapshot_time])
-
-            if idx and idx in (vm.get("name", None), vm.get("vmid", None)):
-                found = True
-                break
 
         if idx and not found:
             self.check_result = CheckState.UNKNOWN
