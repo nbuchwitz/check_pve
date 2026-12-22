@@ -743,7 +743,7 @@ class CheckPVE:
         elif ceph_health["status"] == "HEALTH_WARN":
             self.check_result = CheckState.WARNING
             self.check_message = "Ceph Cluster is in warning state"
-        elif ceph_health["status"] == "HEALTH_CRIT":
+        elif ceph_health["status"] == "HEALTH_ERR":
             self.check_result = CheckState.CRITICAL
             self.check_message = "Ceph Cluster is in critical state"
         else:

@@ -23,7 +23,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     [
         ("HEALTH_OK", CheckState.OK, "Ceph Cluster is healthy"),
         ("HEALTH_WARN", CheckState.WARNING, "Ceph Cluster is in warning state"),
-        ("HEALTH_CRIT", CheckState.CRITICAL, "Ceph Cluster is in critical state"),
+        ("HEALTH_ERR", CheckState.CRITICAL, "Ceph Cluster is in critical state"),
         ("unexpected", CheckState.UNKNOWN, "Ceph Cluster is in unknown state"),
     ],
 )
@@ -54,7 +54,7 @@ def test_check_ceph_health_without_messages(
     [
         ("HEALTH_OK", CheckState.OK, "Ceph Cluster is healthy"),
         ("HEALTH_WARN", CheckState.WARNING, "Ceph Cluster is in warning state"),
-        ("HEALTH_CRIT", CheckState.CRITICAL, "Ceph Cluster is in critical state"),
+        ("HEALTH_ERR", CheckState.CRITICAL, "Ceph Cluster is in critical state"),
     ],
 )
 @patch.object(CheckPVE, "request")
