@@ -445,19 +445,19 @@ WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_t
 Check all cluster node certificates (checks pveproxy-ssl.pem if present, otherwise pve-ssl.pem):
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate
-OK - All certificates on 3 node(s) are valid|days_left=180;30.0;7.0
+OK - All certificates on 3 node(s) are valid|days_left=180;30:;7:
 ```
 
 Check specific node certificate:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate -n node1
-OK - Certificate on node 'node1' is valid|days_left=180;30.0;7.0
+OK - Certificate on node 'node1' is valid|days_left=180;30:;7:
 ```
 
 With custom thresholds (default: warning=30 days, critical=7 days):
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate -w 60 -c 14
-WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 days|days_left=45;60.0;14.0
+WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 days|days_left=45;60.0:;14.0:
 ```
 
 ## FAQ
