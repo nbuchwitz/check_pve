@@ -86,6 +86,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             id="old snapshot of another vm",
         ),
         pytest.param(
+            "-m replication -n n1",
+            {"nodes/n1/replication": [{"id": "100-0", "guest": 100, "fail_count": 0}]},
+            0,
+            "No failed replication jobs",
+            id="replication job which never ran",
+        ),
+        pytest.param(
             "-m cluster",
             {"cluster/status": [{"unexpected": "data"}]},
             3,

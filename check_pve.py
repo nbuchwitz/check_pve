@@ -468,7 +468,8 @@ class CheckPVE:
                 failed_jobs.append(
                     {"guest": job["guest"], "fail_count": job["fail_count"], "error": job["error"]}
                 )
-            else:
+            elif "duration" in job:
+                # Jobs which never ran have no duration
                 performance_data.append({"id": job["id"], "duration": job["duration"]})
 
         if len(failed_jobs) > 0:
