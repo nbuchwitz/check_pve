@@ -86,6 +86,22 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             id="old snapshot of another vm",
         ),
         pytest.param(
+            "-m certificate",
+            {
+                "cluster/resources": [
+                    {"type": "node", "node": "n1"},
+                    {"type": "node", "node": "n2"},
+                ],
+                "nodes/n1/certificates/info": [
+                    {"filename": "pve-ssl.pem", "notafter": NOW + 90 * 86400}
+                ],
+                "nodes/n2/certificates/info": [],
+            },
+            3,
+            "n2",
+            id="certificate of one node missing",
+        ),
+        pytest.param(
             "-m replication -n n1",
             {"nodes/n1/replication": [{"id": "100-0", "guest": 100, "fail_count": 0}]},
             0,

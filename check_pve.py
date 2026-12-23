@@ -976,6 +976,7 @@ class CheckPVE:
         expiring_soon = []
         expired = []
         cert_info = []
+        unreadable = []
 
         # Get thresholds (default: warning=30 days, critical=7 days)
         warning_days = self.threshold_warning(None)
@@ -991,56 +992,50 @@ class CheckPVE:
             cert_url = self.get_url(f"nodes/{node_name}/certificates/info")
 
             try:
-                cert_data = self.request(cert_url)
+                cert_data = self.request(cert_url, raise_error=True) or []
+            except RequestError:
+                cert_data = []
 
-                if not cert_data:
-                    continue
+            # Process certificates - check pveproxy-ssl.pem if present, otherwise pve-ssl.pem
+            # pveproxy-ssl.pem is used if custom certificate is configured
+            cert_to_check = None
 
-                # Process certificates - check pveproxy-ssl.pem if present, otherwise pve-ssl.pem
-                # pveproxy-ssl.pem is used if custom certificate is configured
-                cert_to_check = None
+            for cert in cert_data:
+                filename = cert.get("filename", "unknown")
+                if filename == "pveproxy-ssl.pem":
+                    cert_to_check = cert
+                    break
+                elif filename == "pve-ssl.pem":
+                    cert_to_check = cert
 
-                for cert in cert_data:
-                    filename = cert.get("filename", "unknown")
-                    if filename == "pveproxy-ssl.pem":
-                        cert_to_check = cert
-                        break
-                    elif filename == "pve-ssl.pem":
-                        cert_to_check = cert
-
-                if not cert_to_check:
-                    continue
-
-                filename = cert_to_check.get("filename")
-                notafter = cert_to_check.get("notafter")
-                if not notafter:
-                    continue
-
-                # Calculate days until expiration
-                expiry_date = datetime.fromtimestamp(notafter, tz=timezone.utc)
-                now = datetime.now(timezone.utc)
-                days_left = (expiry_date - now).days
-
-                cert_info.append(
-                    {
-                        "node": node_name,
-                        "filename": filename,
-                        "days_left": days_left,
-                        "expiry_date": expiry_date,
-                    }
-                )
-
-                # Check against thresholds
-                if days_left < 0:
-                    expired.append(f"{node_name}/{filename}")
-                elif critical_days.check(days_left, lower=True):
-                    expiring_soon.append((node_name, filename, days_left, "CRITICAL"))
-                elif warning_days.check(days_left, lower=True):
-                    expiring_soon.append((node_name, filename, days_left, "WARNING"))
-
-            except Exception:
-                # If we can't get cert info for a node, skip it
+            if not cert_to_check or not cert_to_check.get("notafter"):
+                unreadable.append(node_name)
                 continue
+
+            filename = cert_to_check["filename"]
+            notafter = cert_to_check["notafter"]
+
+            # Calculate days until expiration
+            expiry_date = datetime.fromtimestamp(notafter, tz=timezone.utc)
+            now = datetime.now(timezone.utc)
+            days_left = (expiry_date - now).days
+
+            cert_info.append(
+                {
+                    "node": node_name,
+                    "filename": filename,
+                    "days_left": days_left,
+                    "expiry_date": expiry_date,
+                }
+            )
+
+            # Check against thresholds
+            if days_left < 0:
+                expired.append(f"{node_name}/{filename}")
+            elif critical_days.check(days_left, lower=True):
+                expiring_soon.append((node_name, filename, days_left, "CRITICAL"))
+            elif warning_days.check(days_left, lower=True):
+                expiring_soon.append((node_name, filename, days_left, "WARNING"))
 
         # Determine check result
         if expired:
@@ -1066,12 +1061,18 @@ class CheckPVE:
                 self.check_message = (
                     f"{len(warning_certs)} certificate(s) expiring soon: {', '.join(messages)}"
                 )
+        elif unreadable:
+            self.check_result = CheckState.UNKNOWN
         else:
             self.check_result = CheckState.OK
             if self.options.node:
                 self.check_message = f"Certificate on node '{self.options.node}' is valid"
             else:
                 self.check_message = f"All certificates on {len(nodes)} node(s) are valid"
+
+        if unreadable:
+            message = f"Could not fetch certificate of node(s): {', '.join(unreadable)}"
+            self.check_message = "\n".join(filter(None, [self.check_message, message]))
 
         # Add performance data for minimum days left (no unit, just number of days)
         if cert_info:

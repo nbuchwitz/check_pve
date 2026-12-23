@@ -184,7 +184,7 @@ def test_check_certificate(
 ) -> None:
     """Test check_certificate with various scenarios."""
 
-    def request_side_effect(url):
+    def request_side_effect(url, **kwargs):
         if "cluster/resources" in url:
             return cluster_resources
         # Extract node name from URL
@@ -219,7 +219,7 @@ def test_check_certificate_default_thresholds(
         }
     ]
 
-    def request_side_effect(url):
+    def request_side_effect(url, **kwargs):
         if "cluster/resources" in url:
             return cluster_resources
         elif "nodes/node1/certificates" in url:
