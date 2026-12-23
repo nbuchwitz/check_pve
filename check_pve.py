@@ -1080,8 +1080,9 @@ class CheckPVE:
                 "days_left",
                 min_days,
                 unit="",
-                warning=warning_days.value,
-                critical=critical_days.value,
+                warning=warning_days,
+                critical=critical_days,
+                lower=True,
             )
 
     def check_storage(self, name: str) -> None:
@@ -1385,14 +1386,17 @@ class CheckPVE:
         return round(value, 2)
 
     def add_perfdata(self, name: str, value: Union[int, float], **kwargs: Dict) -> None:
-        """Add metric to perfdata output. Use lower=True if thresholds are lower limits."""
+        """Add metric to perfdata output. Use lower=True if thresholds are lower limits.
+
+        Thresholds are looked up by name, unless given as warning and critical.
+        """
         unit = kwargs.get("unit", "%")
         suffix = ":" if kwargs.get("lower", False) else ""
 
         perfdata = f"{name}={value}{unit}"
 
-        threshold_warning = self.threshold_warning(name)
-        threshold_critical = self.threshold_critical(name)
+        threshold_warning = kwargs.get("warning", self.threshold_warning(name))
+        threshold_critical = kwargs.get("critical", self.threshold_critical(name))
 
         perfdata += ";"
         if threshold_warning:
