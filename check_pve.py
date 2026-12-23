@@ -1140,7 +1140,9 @@ class CheckPVE:
             url = self.get_url(f"pools/{pool}")
             pools = self.request(url, raise_error=True)
             for pool in pools.get("members", []):
-                members.append(pool["vmid"])
+                # Pools can also contain storages
+                if "vmid" in pool:
+                    members.append(pool["vmid"])
         except RequestError:
             print(
                 f"Unable to fetch members of pool '{pool}'. "
