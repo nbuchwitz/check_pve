@@ -6,7 +6,8 @@ jobs:
     name: Python ${{ matrix.python-version }}
     if:
       github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 has no Python 3.9
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
