@@ -364,6 +364,7 @@ class CheckPVE:
         """Check disk health on specific Proxmox VE node.
 
         Disks can be excluded from the check by device name or serial number.
+        Thresholds are lower limits for the remaining SSD lifetime in percent.
         """
         url = self.get_url(f"nodes/{self.options.node}/disks")
 
@@ -371,6 +372,7 @@ class CheckPVE:
 
         failed = []
         unknown = []
+        worn = []
         disks = self.request(url + "/list")
         for disk in disks:
             name = disk["devpath"].replace("/dev/", "")
@@ -380,15 +382,26 @@ class CheckPVE:
                 continue
 
             if disk["health"] == "UNKNOWN":
-                self.check_result = CheckState.WARNING
+                if self.check_result != CheckState.CRITICAL:
+                    self.check_result = CheckState.WARNING
                 unknown.append({"serial": serial, "device": disk["devpath"]})
 
             elif disk["health"] not in ("PASSED", "OK"):
-                self.check_result = CheckState.WARNING
+                if self.check_result != CheckState.CRITICAL:
+                    self.check_result = CheckState.WARNING
                 failed.append({"serial": serial, "device": disk["devpath"]})
 
             if disk["wearout"] != "N/A":
-                self.add_perfdata(f"wearout_{name}", disk["wearout"])
+                metric = f"wearout_{name}"
+                self.add_perfdata(metric, disk["wearout"], lower=True)
+
+                state = self._get_wearout_state(metric, float(disk["wearout"]))
+                if state != CheckState.OK:
+                    worn.append(
+                        {"serial": serial, "device": disk["devpath"], "wearout": disk["wearout"]}
+                    )
+                    if self.check_result != CheckState.CRITICAL:
+                        self.check_result = state
 
         if failed:
             self.check_message = f"{len(failed)} of {len(disks)} disks failed the health test:\n"
@@ -402,8 +415,28 @@ class CheckPVE:
             for disk in unknown:
                 self.check_message += f"- {disk['device']} with serial '{disk['serial']}'\n"
 
-        if not failed and not unknown:
+        if worn:
+            self.check_message += (
+                f"{len(worn)} of {len(disks)} disks have a low remaining lifetime:\n"
+            )
+            for disk in worn:
+                self.check_message += (
+                    f"- {disk['device']} with serial '{disk['serial']}': {disk['wearout']} %\n"
+                )
+
+        if not failed and not unknown and not worn:
             self.check_message = "All disks are healthy"
+
+    def _get_wearout_state(self, metric: str, value: float) -> CheckState:
+        critical = self.threshold_critical(metric)
+        if critical is not None and critical.check(value, lower=True):
+            return CheckState.CRITICAL
+
+        warning = self.threshold_warning(metric)
+        if warning is not None and warning.check(value, lower=True):
+            return CheckState.WARNING
+
+        return CheckState.OK
 
     def check_replication(self) -> None:
         """Check replication status for either all or one specific vm / container."""
@@ -1315,8 +1348,9 @@ class CheckPVE:
         return round(value, 2)
 
     def add_perfdata(self, name: str, value: Union[int, float], **kwargs: Dict) -> None:
-        """Add metric to perfdata output."""
+        """Add metric to perfdata output. Use lower=True if thresholds are lower limits."""
         unit = kwargs.get("unit", "%")
+        suffix = ":" if kwargs.get("lower", False) else ""
 
         perfdata = f"{name}={value}{unit}"
 
@@ -1325,11 +1359,11 @@ class CheckPVE:
 
         perfdata += ";"
         if threshold_warning:
-            perfdata += str(threshold_warning.value)
+            perfdata += str(threshold_warning.value) + suffix
 
         perfdata += ";"
         if threshold_critical:
-            perfdata += str(threshold_critical.value)
+            perfdata += str(threshold_critical.value) + suffix
 
         perfdata += ";" + str(kwargs.get("min", 0))
         perfdata += ";" + str(kwargs.get("max", ""))
@@ -1700,11 +1734,12 @@ class CheckPVE:
             raise SystemExit(2)
 
         if options.threshold_warning and options.threshold_critical:
-            if options.mode not in ["subscription", "certificate"] and not compare_thresholds(
+            lower_limit_modes = ["subscription", "certificate", "disk-health"]
+            if options.mode not in lower_limit_modes and not compare_thresholds(
                 options.threshold_warning, options.threshold_critical, lambda w, c: w <= c
             ):
                 p.error("Critical value must be greater than warning value")
-            elif options.mode in ["subscription", "certificate"] and not compare_thresholds(
+            elif options.mode in lower_limit_modes and not compare_thresholds(
                 options.threshold_warning, options.threshold_critical, lambda w, c: w >= c
             ):
                 p.error("Critical value must be lower than warning value")

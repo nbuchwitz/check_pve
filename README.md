@@ -226,6 +226,16 @@ OK - Memory usage is 37.44%|usage=37.44%;; used=96544.72MB;;;257867.91
 OK - All disks are healthy|wearout_sdb=96%;; wearout_sdc=96%;; wearout_sdd=96%;; wearout_sde=96%;;
 ```
 
+With thresholds, the check also warns about worn SSDs. The values are the remaining lifetime in percent:
+```
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m disk-health -n node1 -w 50 -c 30
+WARNING - 1 of 2 disks have a low remaining lifetime:
+- /dev/sdc with serial 'ABC123': 45 %
+|wearout_sdb=96%;50.0:;30.0:;0; wearout_sdc=45%;50.0:;30.0:;0;
+```
+
+Set limits per disk with `-w wearout_sdb:40,wearout_sdc:60`.
+
 **Check storage usage**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 --name local
