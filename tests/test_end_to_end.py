@@ -199,12 +199,14 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
         pytest.param(
             "-m task-queue -c delta:30",
             {
-                "cluster/tasks": [
-                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60}
-                ]
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [
+                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60},
+                    {"type": "x", "node": "n1", "status": "RUNNING", "starttime": NOW},
+                ],
             },
             0,
-            "within the last 30.0s",
+            "1 tasks running (1 x) within the last 30.0s",
             id="failed task outside of time window",
         ),
         pytest.param(
