@@ -421,14 +421,14 @@ class CheckPVE:
 
         return result["ticket"]
 
-    def check_api_value(self, url: str, message: str, **kwargs: Dict) -> None:
-        """Perform simple threshold based check command."""
-        result = self.request(url)
+    def _check_node_status(self, key: str, message: str, metric: str = "usage") -> None:
+        """Check a value from the status of the node."""
+        data = self.request(self.get_url(f"nodes/{self.options.node}/status"))
+        self._check_usage(data[key], message, metric)
 
-        if "key" in kwargs:
-            result = result[kwargs.get("key")]
-
-        if isinstance(result, (dict,)):
+    def _check_usage(self, result: Union[Dict, float], message: str, metric: str = "usage") -> None:
+        """Check a fraction, or a dict with used and total bytes."""
+        if isinstance(result, dict):
             values = {
                 "usage": self.get_value(result["used"], result["total"]),
                 "used": self.get_value(result["used"]),
@@ -437,7 +437,7 @@ class CheckPVE:
                 "used": {"max": self.get_value(result["total"]), "unit": self.options.unit}
             }
         else:
-            values = {kwargs.get("perfkey", "usage"): round(float(result) * 100, 2)}
+            values = {metric: round(float(result) * 100, 2)}
             perfdata_args = {}
 
         # Units differ, so unnamed thresholds only apply to the metric in the message
@@ -1355,8 +1355,7 @@ class CheckPVE:
             self.check_message = f"Storage '{name}' is inactive on node '{self.options.node}'"
             return
 
-        url = self.get_url(f"nodes/{self.options.node}/storage/{name}/status")
-        self.check_api_value(url, f"Usage of storage '{name}' is")
+        self._check_usage(storage, f"Usage of storage '{name}' is")
 
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
@@ -2011,26 +2010,22 @@ class CheckPVE:
     @check_mode("memory", products=(PVE, PBS))
     def check_memory(self) -> None:
         """Check memory usage of Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/status")
-        self.check_api_value(url, "Memory usage is", key="memory")
+        self._check_node_status("memory", "Memory usage is")
 
     @check_mode("swap", products=(PVE, PBS))
     def check_swap(self) -> None:
         """Check swap usage of Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/status")
-        self.check_api_value(url, "Swap usage is", key="swap")
+        self._check_node_status("swap", "Swap usage is")
 
     @check_mode("cpu", products=(PVE, PBS))
     def check_cpu(self) -> None:
         """Check cpu usage of Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/status")
-        self.check_api_value(url, "CPU usage is", key="cpu")
+        self._check_node_status("cpu", "CPU usage is")
 
     @check_mode("io-wait", "io_wait", products=(PVE, PBS))
     def check_io_wait(self) -> None:
         """Check io wait of Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/status")
-        self.check_api_value(url, "IO wait is", key="wait", perfkey="wait")
+        self._check_node_status("wait", "IO wait is", metric="wait")
 
     def check_thresholds(
         self,
