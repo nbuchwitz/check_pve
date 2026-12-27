@@ -78,3 +78,18 @@ def test_connectionerror_with_other_msg_falls_back_to_message(pve_instance):
     pve_instance.output.assert_called_with(
         CheckState.UNKNOWN, "Could not connect to PVE API: some other error"
     )
+
+
+def test_http_error_contains_reason(pve_instance):
+    response = requests.Response()
+    response.status_code = 500
+    response.reason = "binary not installed: /usr/bin/ceph-mon"
+
+    with patch("check_pve.requests.get", return_value=response):
+        pve_instance.request("https://mock-endpoint")
+
+    pve_instance.output.assert_called_with(
+        CheckState.UNKNOWN,
+        "Could not fetch data from API: HTTP error code was 500 "
+        "(binary not installed: /usr/bin/ceph-mon)",
+    )

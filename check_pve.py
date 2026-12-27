@@ -251,7 +251,7 @@ class CheckPVE:
 
         message = "Could not fetch data from API: "
         if response.status_code == 401:
-            message += "Could not connection to PVE API: invalid username or password"
+            message += "Invalid username, password or API token"
         elif response.status_code == 403:
             message += (
                 "Access denied. Please check if API user has sufficient permissions / "
@@ -259,6 +259,8 @@ class CheckPVE:
             )
         else:
             message += f"HTTP error code was {response.status_code}"
+            if response.reason:
+                message += f" ({response.reason.strip()})"
 
         if kwargs.get("raise_error", False):
             raise RequestError(message, response.status_code)
