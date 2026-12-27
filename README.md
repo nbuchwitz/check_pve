@@ -518,7 +518,7 @@ CRITICAL - 8 backup tasks successful, 1 backup tasks failed within the last 8640
 
 The check lists the reasons for the last 10 failures.
 
-Use `-n` to limit task history to one node and `-c` to set the time window in seconds. The schedule check still covers the cluster.
+Use `-n` to check tasks and unscheduled guests on one node. Set the task history window in seconds with `-c`.
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup -n pve -c 604800
