@@ -569,15 +569,16 @@ class CheckPVE:
             if name.lower() in ignore_disks or (serial and serial.lower() in ignore_disks):
                 continue
 
+            description = f"- {disk['devpath']} with serial '{serial}'"
             # The Backup Server uses "status" with lowercase values
             health = disk.get("health") or disk.get("status", "unknown").upper()
             if health in ("UNKNOWN", "SMART Disabled"):
                 self.raise_result(CheckState.WARNING)
-                unknown.append({"serial": serial, "device": disk["devpath"]})
+                unknown.append(description)
 
             elif health not in ("PASSED", "OK"):
                 self.check_result = CheckState.CRITICAL
-                failed.append({"serial": serial, "device": disk["devpath"]})
+                failed.append(description)
 
             if disk.get("wearout") not in (None, "N/A"):
                 metric = f"wearout_{name}"
@@ -590,33 +591,19 @@ class CheckPVE:
                     lower=True,
                 )
                 if state != CheckState.OK:
-                    worn.append(
-                        {"serial": serial, "device": disk["devpath"], "wearout": disk["wearout"]}
-                    )
+                    worn.append(f"{description}: {disk['wearout']} %")
                     self.raise_result(state)
 
-        if failed:
-            self.check_message = f"{len(failed)} of {len(disks)} disks failed the health test:\n"
-            for disk in failed:
-                self.check_message += f"- {disk['device']} with serial '{disk['serial']}'\n"
+        for problem, affected in (
+            ("failed the health test", failed),
+            ("have unknown health status", unknown),
+            ("have a low remaining lifetime", worn),
+        ):
+            if affected:
+                self.check_message += f"{len(affected)} of {len(disks)} disks {problem}:\n"
+                self.check_message += "".join(f"{line}\n" for line in affected)
 
-        if unknown:
-            self.check_message += (
-                f"{len(unknown)} of {len(disks)} disks have unknown health status:\n"
-            )
-            for disk in unknown:
-                self.check_message += f"- {disk['device']} with serial '{disk['serial']}'\n"
-
-        if worn:
-            self.check_message += (
-                f"{len(worn)} of {len(disks)} disks have a low remaining lifetime:\n"
-            )
-            for disk in worn:
-                self.check_message += (
-                    f"- {disk['device']} with serial '{disk['serial']}': {disk['wearout']} %\n"
-                )
-
-        if not failed and not unknown and not worn:
+        if not (failed or unknown or worn):
             self.check_message = "All disks are healthy"
 
     @check_mode("replication")
@@ -827,15 +814,17 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message = f"QDevice is not connected to {host} (state: {state})"
 
+    def _get_zfs_pools(self) -> List[Dict]:
+        """Get all ZFS pools of the node, or only the one given with --name."""
+        pools = self.request(self.get_url(f"nodes/{self.options.node}/disks/zfs"))
+        return [pool for pool in pools if self.options.name in (None, pool["name"])]
+
     @check_mode("zfs-fragmentation", products=(PVE, PBS), metrics=("fragmentation_<pool>",))
     def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
         name = self.options.name
-        url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
-        data = self.request(url)
-
         above = []
-        pools = [pool for pool in data if name in (None, pool["name"])]
+        pools = self._get_zfs_pools()
         if name is not None and not pools:
             self.check_result = CheckState.UNKNOWN
             self.check_message = f"Could not fetch fragmentation of ZFS pool '{name}'"
@@ -863,7 +852,7 @@ class CheckPVE:
         elif above:
             above.sort(key=lambda entry: self._get_severity(entry[0]), reverse=True)
             self.check_message = (
-                f"{len(above)} of {len(data)} ZFS pools are above fragmentation thresholds:\n"
+                f"{len(above)} of {len(pools)} ZFS pools are above fragmentation thresholds:\n"
             )
             self.check_message += "\n".join(
                 f"- {pool['name']} ({pool['frag']} %) is {state.name}" for state, pool in above
@@ -875,39 +864,25 @@ class CheckPVE:
     def check_zfs_health(self) -> None:
         """Check all or one specific ZFS pool for health."""
         name = self.options.name
-        url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
-        data = self.request(url)
-
-        selected = []
-        unhealthy = []
-        found = name is None
-        healthy_conditions = ["online"]
-        for pool in data:
-            found = found or name == pool["name"]
-            if (name is not None and name == pool["name"]) or name is None:
-                selected.append(pool["name"])
-                if pool["health"].lower() not in healthy_conditions:
-                    unhealthy.append(pool)
-
-        if not found:
+        pools = self._get_zfs_pools()
+        if name is not None and not pools:
             self.check_result = CheckState.UNKNOWN
             self.check_message = f"Could not fetch health of ZFS pool '{name}'"
-        else:
-            if unhealthy:
-                self.check_result = CheckState.CRITICAL
-                message = f"{len(unhealthy)} ZFS pools are not healthy:\n\n"
-                message += "\n".join(
-                    [f"- {pool['name']} ({pool['health']}) is not healthy" for pool in unhealthy]
-                )
-                self.check_message = message
-            else:
-                self.check_result = CheckState.OK
-                if name is not None:
-                    self.check_message = f"ZFS pool '{name}' is healthy"
-                else:
-                    self.check_message = "All ZFS pools are healthy"
+            return
 
-            self._add_zfs_status(selected)
+        unhealthy = [pool for pool in pools if pool["health"].lower() != "online"]
+        if unhealthy:
+            self.check_result = CheckState.CRITICAL
+            self.check_message = f"{len(unhealthy)} ZFS pools are not healthy:\n\n"
+            self.check_message += "\n".join(
+                f"- {pool['name']} ({pool['health']}) is not healthy" for pool in unhealthy
+            )
+        elif name is not None:
+            self.check_message = f"ZFS pool '{name}' is healthy"
+        else:
+            self.check_message = "All ZFS pools are healthy"
+
+        self._add_zfs_status([pool["name"] for pool in pools])
 
     def _add_zfs_status(self, pools: List[str]) -> None:
         """Add the status texts of the pools, e.g. about available upgrades, to the message."""
@@ -1191,129 +1166,86 @@ class CheckPVE:
     @check_mode("certificate", needs_node=False, lower_limits=True)
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
-        url = self.get_url("cluster/resources")
-        resources = self.request(url)
-
-        if not resources:
+        nodes = list(self._get_nodes())
+        if not nodes:
             self.check_result = CheckState.UNKNOWN
             self.check_message = "Could not fetch cluster resources from API"
             return
 
-        # Filter to get only nodes
-        nodes = [r for r in resources if r.get("type") == "node"]
-
-        # Filter by specific node if specified
         if self.options.node is not None:
-            nodes = [n for n in nodes if n.get("node") == self.options.node]
-
-        if not nodes:
-            self.check_result = CheckState.UNKNOWN
-            if self.options.node:
+            if self.options.node not in nodes:
+                self.check_result = CheckState.UNKNOWN
                 self.check_message = f"Node '{self.options.node}' not found"
-            else:
-                self.check_message = "No nodes found in cluster"
-            return
+                return
+            nodes = [self.options.node]
 
-        # Get certificate info for each node
-        expiring = []
-        expired = []
-        cert_info = []
-        unreadable = []
-
-        # Get thresholds (default: warning=30 days, critical=7 days)
-        warning_days = self.threshold_warning(None)
-        critical_days = self.threshold_critical(None)
-
-        if warning_days is None:
-            warning_days = CheckThreshold(30)
-        if critical_days is None:
-            critical_days = CheckThreshold(7)
+        warning = self.threshold_warning(None) or CheckThreshold(30)
+        critical = self.threshold_critical(None) or CheckThreshold(7)
 
         self.check_result = CheckState.OK
+        days_left = {}
+        unreadable = []
         for node in nodes:
-            node_name = node.get("node")
-            cert_url = self.get_url(f"nodes/{node_name}/certificates/info")
-
-            try:
-                cert_data = self.request(cert_url, raise_error=True) or []
-            except RequestError:
-                cert_data = []
-
-            # Process certificates - check pveproxy-ssl.pem if present, otherwise pve-ssl.pem
-            # pveproxy-ssl.pem is used if custom certificate is configured
-            cert_to_check = None
-
-            for cert in cert_data:
-                filename = cert.get("filename", "unknown")
-                if filename == "pveproxy-ssl.pem":
-                    cert_to_check = cert
-                    break
-                elif filename == "pve-ssl.pem":
-                    cert_to_check = cert
-
-            if not cert_to_check or not cert_to_check.get("notafter"):
-                unreadable.append(node_name)
+            cert = self._get_node_certificate(node)
+            if not cert or not cert.get("notafter"):
+                unreadable.append(node)
                 continue
 
-            filename = cert_to_check["filename"]
-            notafter = cert_to_check["notafter"]
-
-            # Calculate days until expiration
-            expiry_date = datetime.fromtimestamp(notafter, tz=timezone.utc)
-            now = datetime.now(timezone.utc)
-            days_left = (expiry_date - now).days
-
-            cert_info.append(
-                {
-                    "node": node_name,
-                    "filename": filename,
-                    "days_left": days_left,
-                    "expiry_date": expiry_date,
-                }
+            expiry = datetime.fromtimestamp(cert["notafter"], tz=timezone.utc)
+            days = (expiry - datetime.now(timezone.utc)).days
+            days_left[f"{node}/{cert['filename']}"] = days
+            self.raise_result(
+                CheckState.CRITICAL
+                if days < 0
+                else self.get_state(days, warning, critical, lower=True)
             )
 
-            # Check against thresholds
-            state = self.get_state(days_left, warning_days, critical_days, lower=True)
-            if days_left < 0:
-                state = CheckState.CRITICAL
-                expired.append(f"{node_name}/{filename}")
-            elif state != CheckState.OK:
-                expiring.append((days_left, f"{node_name}/{filename}"))
-            self.raise_result(state)
-
+        expired = [cert for cert, days in days_left.items() if days < 0]
+        expiring = sorted(
+            (days, cert)
+            for cert, days in days_left.items()
+            if days >= 0 and self.get_state(days, warning, critical, lower=True) != CheckState.OK
+        )
         messages = []
         if expired:
             messages.append(f"{len(expired)} certificate(s) expired: {', '.join(expired)}")
         if expiring:
-            details = ", ".join(f"{cert} expires in {days} days" for days, cert in sorted(expiring))
+            details = ", ".join(f"{cert} expires in {days} days" for days, cert in expiring)
             messages.append(f"{len(expiring)} certificate(s) expiring soon: {details}")
 
         if messages:
             self.check_message = "\n".join(messages)
         elif unreadable:
             self.check_result = CheckState.UNKNOWN
+        elif self.options.node:
+            self.check_message = f"Certificate on node '{self.options.node}' is valid"
         else:
-            self.check_result = CheckState.OK
-            if self.options.node:
-                self.check_message = f"Certificate on node '{self.options.node}' is valid"
-            else:
-                self.check_message = f"All certificates on {len(nodes)} node(s) are valid"
+            self.check_message = f"All certificates on {len(nodes)} node(s) are valid"
 
         if unreadable:
             message = f"Could not fetch certificate of node(s): {', '.join(unreadable)}"
             self.check_message = "\n".join(filter(None, [self.check_message, message]))
 
-        # Add performance data for minimum days left (no unit, just number of days)
-        if cert_info:
-            min_days = min(c["days_left"] for c in cert_info)
+        if days_left:
             self.add_perfdata(
                 "days_left",
-                min_days,
+                min(days_left.values()),
                 unit="",
-                warning=warning_days,
-                critical=critical_days,
+                warning=warning,
+                critical=critical,
                 lower=True,
             )
+
+    def _get_node_certificate(self, node: str) -> Optional[Dict]:
+        """Get the certificate used by the API of a node, or None if it can not be read."""
+        try:
+            certs = self.request(self.get_url(f"nodes/{node}/certificates/info"), raise_error=True)
+        except RequestError:
+            return None
+
+        by_name = {cert.get("filename"): cert for cert in certs or []}
+        # A custom certificate is used instead of the default one
+        return by_name.get("pveproxy-ssl.pem") or by_name.get("pve-ssl.pem")
 
     @check_mode("storage", needs_name=True, metrics=("usage", "used"))
     def check_storage(self) -> None:
