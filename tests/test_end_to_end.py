@@ -306,6 +306,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "Could not fetch tasks of node(s): n2",
             id="backups of offline node",
         ),
+        pytest.param(
+            "-m services -n n1",
+            service("pveproxy", "reload", "reloading"),
+            0,
+            "All services are running",
+            id="service is reloading",
+        ),
+        pytest.param(
+            "-m services -n n1",
+            service("postfix", "exited", "active"),
+            0,
+            "All services are running",
+            id="finished oneshot service",
+        ),
     ],
 )
 def test_exit_code_and_output(
