@@ -955,37 +955,64 @@ class CheckPVE:
             self.check_message = f"Could not fetch health of ZFS pool '{name}'"
             return
 
+        details = self._get_zfs_details([pool["name"] for pool in pools])
         unhealthy = [pool for pool in pools if pool["health"].lower() != "online"]
+        unread = [pool["name"] for pool in pools if not details.get(pool["name"], {}).get("errors")]
+        errors = {
+            pool: data["errors"]
+            for pool, data in details.items()
+            if data["errors"] not in ("", "No known data errors")
+        }
         if unhealthy:
             self.raise_result(CheckState.CRITICAL)
             self.check_message = f"{len(unhealthy)} ZFS pools are not healthy:\n\n"
             self.check_message += "\n".join(
                 f"- {pool['name']} ({pool['health']}) is not healthy" for pool in unhealthy
             )
+        elif errors:
+            self.check_message = f"{len(errors)} ZFS pools have data errors"
+        elif unread:
+            self.check_message = (
+                f"ZFS pool '{name}' is online" if name else "All ZFS pools are online"
+            )
         elif name is not None:
             self.check_message = f"ZFS pool '{name}' is healthy"
         else:
             self.check_message = "All ZFS pools are healthy"
 
-        self._add_zfs_status([pool["name"] for pool in pools])
+        if errors:
+            self.raise_result(CheckState.WARNING)
+        for pool, data in details.items():
+            for text in (errors.get(pool), data["status"]):
+                if text:
+                    self.check_message += f"\n- {pool}: {text}"
 
-    def _add_zfs_status(self, pools: List[str]) -> None:
-        """Add the status texts of the pools, e.g. about available upgrades, to the message."""
-        # Do not delay the result for too long, as the texts are only informational
-        deadline = datetime.now().timestamp() + 10
+        if unread:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message += f"\nCould not check for data errors: {', '.join(unread)}"
+
+    def _get_zfs_details(self, pools: List[str]) -> Dict[str, Dict[str, str]]:
+        """Get the texts about errors and the status of all pools which can be read."""
+        details = {}
+        # The details of a suspended pool may not be available
+        deadline = datetime.now().timestamp() + 20
         for name in pools:
             if datetime.now().timestamp() > deadline:
-                return
+                break
 
             try:
-                data = self.api.get(f"nodes/{self.options.node}/disks/zfs/{name}", timeout=5)
+                data = self.api.get(f"nodes/{self.options.node}/disks/zfs/{name}", timeout=10)
             except NoResponseError:
-                return
+                break
             except RequestError:
                 continue
 
-            if isinstance(data, dict) and data.get("status"):
-                self.check_message += f"\n- {name}: {' '.join(str(data['status']).split())}"
+            if isinstance(data, dict):
+                details[name] = {
+                    key: " ".join(str(data.get(key) or "").split()) for key in ("errors", "status")
+                }
+
+        return details
 
     @check_mode("ceph-health", needs_node=False)
     def check_ceph_health(self) -> None:
