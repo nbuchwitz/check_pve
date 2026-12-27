@@ -385,11 +385,15 @@ class CheckPVE:
 
         if response.ok:
             try:
-                return response.json()["data"]
+                data = response.json()["data"]
             except (ValueError, KeyError, TypeError) as e:
                 if kwargs.get("raise_no_response", False):
                     raise NoResponseError(str(e), 0) from e
                 raise
+
+            if data is None and kwargs.get("raise_error", False):
+                raise RequestError("API returned no data", 0)
+            return data
 
         message = "Could not fetch data from API: "
         if response.status_code == 401:
@@ -1927,85 +1931,82 @@ class CheckPVE:
             self.check_message = "No VM or LXC found. The 'VM.Audit' permission is missing"
             return
 
-        warnings = []
-        criticals = []
+        outdated = []
+        unreadable = []
+        unreachable_nodes = set()
         snapshots_exist = False
         found = False
         for vm in data:
-            vm_type = "qemu"
-            if vm["type"] == "lxc":
-                vm_type = "lxc"
-            vm_name = vm.get("name", None)
-            vm_id = vm.get("vmid", None)
-
+            vm_id, vm_name, node = vm["vmid"], vm.get("name"), vm["node"]
             if idx and idx not in (vm_name, vm_id):
                 continue
-
-            if not self.options.node:
-                node_name = vm.get("node", None)
-            else:
-                node_name = self.options.node
-            if node_name != vm.get("node", None):
+            if self.options.node not in (None, node):
                 continue
 
             found = True
-            url = self.get_url(f"nodes/{node_name}/{vm_type}/{vm_id}/snapshot")
-            data = self.request(url)
+            if node in unreachable_nodes:
+                continue
 
-            for snapshot in data:
-                snapshot_name = snapshot.get("name", None)
+            url = self.get_url(f"nodes/{node}/{vm['type']}/{vm_id}/snapshot")
+            try:
+                snapshots = self.request(url, raise_error=True, raise_no_response=True)
+            except NoResponseError:
+                # More timeouts could exceed the time limit of the monitoring system
+                unreadable.append(f"{vm_id} (no response, remaining guests skipped)")
+                break
+            except RequestError as e:
+                # 595 to 599 if the API can not reach the node of the guest
+                if e.rc >= 595:
+                    unreachable_nodes.add(node)
+                    unreadable.append(f"all guests on node '{node}'")
+                else:
+                    unreadable.append(str(vm_id))
+                continue
 
-                if snapshot_name == "current":
+            for snapshot in snapshots:
+                name = snapshot["name"]
+                if name == "current":
                     continue
+
+                # Optional in the API
+                if snapshot.get("snaptime") is None:
+                    unreadable.append(f"{vm_id} (no time for '{name}')")
+                    continue
+
                 snapshots_exist = True
-
-                threshold_name = f"snapshot_age_{vm_name}_{snapshot_name}"
-                threshold_warning = self.threshold_warning(threshold_name)
-                threshold_critical = self.threshold_critical(threshold_name)
-
-                snapshot_time = snapshot.get("snaptime", None)
-                snapshot_age = int(datetime.now(timezone.utc).timestamp()) - snapshot_time
-
-                if threshold_critical is not None and snapshot_age > int(threshold_critical.value):
-                    criticals.append([vm_id, vm_name, snapshot_name, snapshot_time])
-                elif threshold_warning is not None and snapshot_age > int(threshold_warning.value):
-                    warnings.append([vm_id, vm_name, snapshot_name, snapshot_time])
+                metric = f"snapshot_age_{vm_name}_{name}"
+                age = int(datetime.now(timezone.utc).timestamp()) - snapshot["snaptime"]
+                state = self.get_state(
+                    age, self.threshold_warning(metric), self.threshold_critical(metric)
+                )
+                self.raise_result(state)
+                if state != CheckState.OK:
+                    taken = datetime.fromtimestamp(snapshot["snaptime"])
+                    outdated.append(
+                        (state, f"{vm_id} ({vm_name}): snapshot '{name}' taken on {taken}")
+                    )
 
         if idx and not found:
             self.check_result = CheckState.UNKNOWN
             self.check_message = f"VM or LXC '{idx}' not found"
-        elif not snapshots_exist:
-            self.check_result = CheckState.OK
-            if idx:
-                self.check_message = f"No snapshots of '{idx}' exist"
-            else:
-                self.check_message = "No snapshots exist"
+            return
+
+        guest = f" of '{idx}'" if idx else ""
+        if outdated:
+            outdated.sort(key=lambda entry: self._get_severity(entry[0]), reverse=True)
+            self.check_message = f"Age of snapshots{guest} is above thresholds"
+            for state, details in outdated:
+                self.check_message += f"\n{details} is {state.name}"
+        elif snapshots_exist:
+            self.check_message = f"Age of snapshots{guest} is OK"
+        elif unreadable:
+            self.check_message = f"No snapshots{guest} found"
         else:
-            if idx:
-                self.check_message = f"Age of snapshots of '{idx}' is "
-            else:
-                self.check_message = "Age of snapshots is "
-            if criticals or warnings:
-                if criticals:
-                    self.check_result = CheckState.CRITICAL
-                else:
-                    self.check_result = CheckState.WARNING
-                self.check_message += "above thresholds"
-                for snapshot in criticals:
-                    snap_time = datetime.fromtimestamp(snapshot[3]).strftime("%Y-%m-%d %H:%M:%S")
-                    self.check_message += (
-                        f"\n{snapshot[0]} ({snapshot[1]}): snapshot "
-                        + f"'{snapshot[2]}' taken on {snap_time} is CRITICAL"
-                    )
-                for snapshot in warnings:
-                    snap_time = datetime.fromtimestamp(snapshot[3]).strftime("%Y-%m-%d %H:%M:%S")
-                    self.check_message += (
-                        f"\n{snapshot[0]} ({snapshot[1]}): snapshot "
-                        + f"'{snapshot[2]}' taken on {snap_time} is WARNING"
-                    )
-            else:
-                self.check_result = CheckState.OK
-                self.check_message += "OK"
+            self.check_message = f"No snapshots{guest} exist"
+
+        if unreadable:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message += f"\nCould not read snapshots of: {', '.join(unreadable)}"
 
     @check_mode("memory", products=(PVE, PBS))
     def check_memory(self) -> None:
