@@ -2010,3 +2010,11 @@ def test_subscription_calendar_days(capsys: pytest.CaptureFixture) -> None:
         code, output = run("-m subscription -n n1 -w 2 -c 1", api, capsys)
     assert code == 1
     assert "expire in 1 day (" in output
+
+
+@pytest.mark.parametrize("minimum, expected", [("8", 0), ("10", 2)])
+def test_version_without_repoid(minimum: str, expected: int, capsys: pytest.CaptureFixture) -> None:
+    """Compare versions even when the API omits the revision."""
+    code, output = run(f"-m version -V {minimum}", {"version": {"version": "9.0"}}, capsys)
+    assert code == expected
+    assert "version '9.0' is" in output

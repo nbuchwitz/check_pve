@@ -1790,19 +1790,18 @@ class CheckPVE:
             self.check_message = f"Unable to determine {self.product.short} version"
             return
 
-        if self.options.min_version and version.parse(self.options.min_version) > version.parse(
-            data["version"]
-        ):
+        current = data["version"]
+        revision = f" ({data['repoid']})" if data.get("repoid") else ""
+        minimum = self.options.min_version
+        if minimum and version.parse(minimum) > version.parse(current):
             self.raise_result(CheckState.CRITICAL)
             self.check_message = (
-                f"Current {self.product.short} version '{data['version']}' "
-                f"({data['repoid']}) is lower than the min. "
-                f"required version '{self.options.min_version}'"
+                f"Current {self.product.short} version '{current}'{revision} "
+                f"is lower than the min. required version '{minimum}'"
             )
         else:
             self.check_message = (
-                f"Your {self.product.short} instance version '{data['version']}' "
-                f"({data['repoid']}) is up to date"
+                f"Your {self.product.short} instance version '{current}'{revision} is up to date"
             )
 
     def _get_pool_members(self, pool: str) -> List[int]:
