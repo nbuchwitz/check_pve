@@ -217,6 +217,11 @@ class CheckMode(NamedTuple):
     needs_name: bool
     needs_guest: bool
     lower_limits: bool
+    lower_metrics: Tuple[str, ...]
+
+    def is_lower_limit(self, metric: Optional[str]) -> bool:
+        """Check if thresholds of the metric are lower limits."""
+        return self.lower_limits or (metric or "").startswith(self.lower_metrics)
 
 
 # All spellings of the check modes
@@ -231,11 +236,18 @@ def check_mode(
     needs_name: bool = False,
     needs_guest: bool = False,
     lower_limits: bool = False,
+    lower_metrics: Tuple[str, ...] = (),
 ) -> Callable:
-    """Make a method available as check mode. Aliases are old spellings of the name."""
+    """Make a method available as check mode. Aliases are old spellings of the name.
+
+    Thresholds are lower limits for all metrics with lower_limits, or only for those starting
+    with one of lower_metrics.
+    """
 
     def register(check: Callable) -> Callable:
-        mode = CheckMode(name, check, products, needs_node, needs_name, needs_guest, lower_limits)
+        mode = CheckMode(
+            name, check, products, needs_node, needs_name, needs_guest, lower_limits, lower_metrics
+        )
         CHECK_MODES.update({spelling: mode for spelling in (name, *aliases)})
         return check
 
@@ -1510,6 +1522,119 @@ class CheckPVE:
         print("If the role is not assigned to / yet:")
         print(f"  pveum acl modify / --roles <role> {assignee}")
 
+    @check_mode("datastore", products=(PBS,), lower_metrics=("days_left",))
+    def check_datastore(self) -> None:
+        """Check availability and usage of datastores."""
+        name = self.options.name
+        maintenance = {
+            store["store"]: store.get("maintenance")
+            for store in self.request(self.get_url("admin/datastore"))
+        }
+        stores = [
+            store
+            for store in self.request(self.get_url("status/datastore-usage"))
+            if store["store"] not in self.options.ignore_datastores
+            and name in (None, store["store"])
+        ]
+        if not stores:
+            self.check_result = CheckState.UNKNOWN
+            self.check_message = f"Datastore '{name}' not found" if name else "No datastores found"
+            self.check_message += ". Check if the API user has the 'Datastore.Audit' privilege"
+            return
+
+        problems = 0
+        lines = []
+        for store in stores:
+            state, details = self._check_single_datastore(store, maintenance.get(store["store"]))
+            if state != CheckState.OK:
+                problems += 1
+                details += f" ({state.name})"
+            lines.append((store["store"], details))
+            self.check_result = max(self.check_result, state, key=self._get_severity)
+
+        if len(lines) == 1:
+            self.check_message = "Datastore '{}': {}".format(*lines[0])
+            return
+
+        if problems:
+            self.check_message = f"{problems} of {len(stores)} datastores have problems:\n"
+        else:
+            self.check_message = f"All {len(stores)} datastores are OK:\n"
+        self.check_message += "\n".join(f"- {store}: {details}" for store, details in lines)
+
+    @staticmethod
+    def _get_severity(state: CheckState) -> int:
+        """Get the order of states, so that UNKNOWN does not hide a problem."""
+        return (CheckState.OK, CheckState.UNKNOWN, CheckState.WARNING, CheckState.CRITICAL).index(
+            state
+        )
+
+    def _check_single_datastore(
+        self, store: Dict, maintenance: Optional[str]
+    ) -> Tuple[CheckState, str]:
+        name = store["store"]
+        state = CheckState.OK
+        details = []
+
+        if maintenance:
+            # Format: [type=]<type>[,message=<text>]
+            mode = maintenance.split(",")[0].replace("type=", "")
+            state = CheckState.WARNING
+            details.append(f"in maintenance mode '{mode}'")
+        elif store.get("mount-status") == "notmounted":
+            return CheckState.CRITICAL, "not mounted"
+        elif store.get("error"):
+            return CheckState.CRITICAL, store["error"]
+
+        if not store.get("total"):
+            if state == CheckState.OK:
+                return CheckState.UNKNOWN, "no usage data, 'Datastore.Audit' privilege is missing"
+            return state, ", ".join(details) or "available"
+
+        # Same calculation as in the web interface, without space reserved for root
+        usage = self.get_value(store["used"], store["used"] + store["avail"])
+        if store.get("backend-type") == "s3":
+            # Usage and estimate only refer to the local cache
+            details.append(f"local cache {usage} % used")
+            self.add_perfdata(
+                "cache_usage" if self.options.name else f"cache_usage_{name}",
+                usage,
+                warning=None,
+                critical=None,
+            )
+            return state, ", ".join(details)
+
+        details.append(f"{usage} % used")
+        values = {"usage": usage}
+
+        # Dates in the past mean that the usage does not grow
+        seconds_left = (store.get("estimated-full-date") or 0) - datetime.now().timestamp()
+        if seconds_left > 0:
+            values["days_left"] = int(seconds_left / 86400)
+            details.append(f"estimated to be full in {values['days_left']} days")
+
+        for metric, value in values.items():
+            lower = metric == "days_left"
+            warning, critical = (
+                get(f"{metric}_{name}", use_default=False) or get(metric, use_default=not lower)
+                for get in (self.threshold_warning, self.threshold_critical)
+            )
+            if critical is not None and critical.check(value, lower) and not maintenance:
+                state = CheckState.CRITICAL
+            elif warning is not None and warning.check(value, lower):
+                state = max(state, CheckState.WARNING, key=self._get_severity)
+
+            self.add_perfdata(
+                metric if self.options.name else f"{metric}_{name}",
+                value,
+                unit="" if lower else "%",
+                lower=lower,
+                warning=warning,
+                critical=critical,
+            )
+
+        return state, ", ".join(details)
+
     @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
         """Check version of the product."""
@@ -2001,11 +2126,24 @@ class CheckPVE:
         check_opts.add_argument(
             "--name",
             dest="name",
-            help="Name of ZFS pool" if self.product is PBS else "Name of storage, vm, or container",
+            help=(
+                "Name of datastore or ZFS pool"
+                if self.product is PBS
+                else "Name of storage, vm, or container"
+            ),
         )
 
         if self.product is PVE:
             self._add_pve_options(check_opts)
+        else:
+            check_opts.add_argument(
+                "--ignore-datastore",
+                dest="ignore_datastores",
+                action="append",
+                metavar="NAME",
+                help="Ignore datastore NAME in checks",
+                default=[],
+            )
 
         check_opts.add_argument(
             "--ignore-service",
@@ -2111,15 +2249,16 @@ class CheckPVE:
         if mode.needs_name and not options.name:
             p.error(f"--mode {options.mode} requires storage name (--name)")
 
-        if options.threshold_warning and options.threshold_critical:
-            if not mode.lower_limits and not compare_thresholds(
-                options.threshold_warning, options.threshold_critical, lambda w, c: w <= c
-            ):
-                p.error("Critical value must be greater than warning value")
-            elif mode.lower_limits and not compare_thresholds(
-                options.threshold_warning, options.threshold_critical, lambda w, c: w >= c
-            ):
-                p.error("Critical value must be lower than warning value")
+        for lower, comparator, expected in (
+            (False, lambda w, c: w <= c, "greater"),
+            (True, lambda w, c: w >= c, "lower"),
+        ):
+            warning, critical = (
+                {k: v for k, v in thresholds.items() if mode.is_lower_limit(k) == lower}
+                for thresholds in (options.threshold_warning, options.threshold_critical)
+            )
+            if not compare_thresholds(warning, critical, comparator):
+                p.error(f"Critical value must be {expected} than warning value")
 
         self.options = options
         return options

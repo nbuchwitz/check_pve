@@ -27,6 +27,8 @@ VM = {
     "maxdisk": 10,
 }
 NODES = [{"type": "node", "node": "n1", "status": "online"}]
+# An estimate in the past means that the usage does not grow
+DATASTORE = {"store": "ds1", "total": 110, "used": 50, "avail": 50, "estimated-full-date": 1}
 PERMISSIONS = {
     "/": {"Sys.Audit": 1},
     "/nodes": {"Sys.Audit": 1},
@@ -566,6 +568,146 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "unrecognized arguments: --vmid",
             id="pbs without support for option",
         ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {"admin/datastore": [], "status/datastore-usage": [DATASTORE]},
+            0,
+            "Datastore 'ds1': 50.0 % used|usage_ds1=50.0%;;;0;",
+            id="datastore without growth",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w 40 -c 90",
+            {"admin/datastore": [], "status/datastore-usage": [DATASTORE]},
+            1,
+            "50.0 % used (WARNING)|",
+            id="datastore usage",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [
+                    {**DATASTORE, "estimated-full-date": NOW + 5 * 86400 + 60}
+                ],
+            },
+            2,
+            "full in 5 days (CRITICAL)|usage_ds1=50.0%;80.0;90.0;0; days_left_ds1=5;30.0:;7.0:;0;",
+            id="datastore full soon",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w 80 -c 90",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [
+                    {**DATASTORE, "estimated-full-date": NOW + 5 * 86400 + 60}
+                ],
+            },
+            0,
+            "full in 5 days",
+            id="datastore limits do not apply to days",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w 80 -c 90 --name ds1",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [DATASTORE, {"store": "ds2", "error": "broken"}],
+            },
+            0,
+            "usage=50.0%",
+            id="one of several datastores",
+        ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [
+                    DATASTORE,
+                    {"store": "ds2", "error": "unable to open chunk store"},
+                ],
+            },
+            2,
+            "- ds2: unable to open chunk store (CRITICAL)",
+            id="datastore with error",
+        ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [
+                    DATASTORE,
+                    {"store": "usb", "mount-status": "notmounted"},
+                ],
+            },
+            2,
+            "- usb: not mounted (CRITICAL)",
+            id="unmounted datastore",
+        ),
+        pytest.param(
+            "--product pbs -m datastore --ignore-datastore usb",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [
+                    DATASTORE,
+                    {"store": "usb", "mount-status": "notmounted"},
+                ],
+            },
+            0,
+            "Datastore 'ds1'",
+            id="ignored datastore",
+        ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {
+                "admin/datastore": [
+                    {"store": "ds1", "maintenance": "type=offline,message=new disks"}
+                ],
+                "status/datastore-usage": [{"store": "ds1", "error": "offline"}],
+            },
+            1,
+            "in maintenance mode 'offline' (WARNING)",
+            id="datastore in maintenance",
+        ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {"admin/datastore": [], "status/datastore-usage": [{"store": "ds1"}]},
+            3,
+            "'Datastore.Audit'",
+            id="datastore without permission",
+        ),
+        pytest.param(
+            "--product pbs -m datastore ",
+            {"admin/datastore": [], "status/datastore-usage": []},
+            3,
+            "No datastores found",
+            id="no datastores",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w days_left:7 -c days_left:30",
+            {"admin/datastore": [], "status/datastore-usage": []},
+            3,
+            "must be lower than warning",
+            id="datastore with swapped limits",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w 30 -c 40",
+            {
+                "admin/datastore": [{"store": "ds1", "maintenance": "read-only"}],
+                "status/datastore-usage": [DATASTORE],
+            },
+            1,
+            "in maintenance mode 'read-only', 50.0 % used (WARNING)|usage_ds1=50.0%;30.0;40.0;0;",
+            id="full datastore in maintenance",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w 30 -c 40",
+            {
+                "admin/datastore": [],
+                "status/datastore-usage": [{**DATASTORE, "backend-type": "s3"}],
+            },
+            0,
+            "Datastore 'ds1': local cache 50.0 % used|cache_usage_ds1=50.0%;;;0;",
+            id="s3 datastore",
+        ),
     ],
 )
 def test_exit_code_and_output(
@@ -709,9 +851,12 @@ def test_check_setup_pbs(capsys: pytest.CaptureFixture) -> None:
 @pytest.mark.parametrize("filename", ["command.conf", "pve.json"])
 def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFixture) -> None:
     """Check that new options are added to the Icinga command and the Director basket."""
-    with patch.object(sys, "argv", ["check_pve.py", "--help"]), pytest.raises(SystemExit):
-        main()
-    options = re.findall(r"^  (-.*?)(?:  |$)", capsys.readouterr().out, re.MULTILINE)
+    options = []
+    for product in ("pve", "pbs"):
+        argv = ["check_pve.py", "--product", product, "--help"]
+        with patch.object(sys, "argv", argv), pytest.raises(SystemExit):
+            main()
+        options += re.findall(r"^  (-.*?)(?:  |$)", capsys.readouterr().out, re.MULTILINE)
 
     config = (Path(__file__).parent.parent / "icinga2" / filename).read_text()
     missing = [
@@ -719,7 +864,7 @@ def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFix
         for option in options
         if not any(f'"{name}"' in config for name in re.findall(r"(?<!\S)--?[\w-]+", option))
     ]
-    assert missing == ["-h, --help", "--version", "--check-setup"]
+    assert set(missing) == {"-h, --help", "--version", "--check-setup"}
 
 
 def test_readme_lists_all_modes() -> None:
