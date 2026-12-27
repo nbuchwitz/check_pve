@@ -38,8 +38,8 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 | `task-queue` | Running and failed tasks | ✓ |  |
 | `updates` | Pending updates | ✓ | ✓ |
 | `version` | Minimum version | ✓ | ✓ |
-| `vm` | Status and usage of a VM or container | ✓ |  |
-| `vm-status` | Status of a VM or container | ✓ |  |
+| `vm` | Status and usage of all VMs and containers or a single one | ✓ |  |
+| `vm-status` | Status of all VMs and containers or a single one | ✓ |  |
 | `zfs-fragmentation` | Fragmentation of ZFS pools | ✓ | ✓ |
 | `zfs-health` | Health of ZFS pools | ✓ | ✓ |
 
@@ -101,11 +101,11 @@ pveum rolemod Monitoring --privs Sys.Audit,Datastore.Audit,VM.Audit
 
 These basic privileges are sufficient for nearly all checks. Some checks need optional privileges:
 
-| Privilege    | Only needed for                          |
-|--------------|------------------------------------------|
-| `SDN.Audit`  | `network-status` to check bridges        |
-| `Pool.Audit` | `backup` with `--ignore-pools`           |
-| `Sys.Modify` | `updates` before pve-manager 9.2.31      |
+| Privilege    | Only needed for                                      |
+|--------------|------------------------------------------------------|
+| `SDN.Audit`  | `network-status` to check bridges                    |
+| `Pool.Audit` | `backup`, `vm` and `vm-status` with `--ignore-pools` |
+| `Sys.Modify` | `updates` before pve-manager 9.2.31                  |
 
 Add those you need to the role:
 
@@ -193,7 +193,7 @@ OK       VM.Audit on /vms
 
 Optional privileges:
 OK       Pool.Audit on /pool
-         only needed for backup with --ignore-pools
+         only needed for vm, vm-status, backup with --ignore-pools
 WARNING  SDN.Audit or SDN.Use on /sdn/zones/localnetwork is missing
          only needed for network-status to check bridges
 ...
@@ -399,9 +399,23 @@ CRITICAL - Storage 'pbs-disk' is inactive on node 'node01'
 OK - Subscription of level 'Community' is valid until 2019-01-09
 ```
 
-**Check VM status**
+**Check VMs and containers**
 
-Without specifying a node name:
+Check all guests of the cluster, or only those of one node with `--node`:
+```
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm -n node1 -w memory:80 -c memory:90
+CRITICAL - 2 of 4 guests have problems, 2 running, 2 stopped:
+- mail (105): stopped, but starts at boot (CRITICAL)
+- web (101): running, CPU 3.1 %, memory 85.2 % (WARNING)
+- db (104): running, CPU 12.0 %, memory 71.5 %
+- test (110): stopped|cpu_101=3.1%;;;0; memory_101=85.2%;80.0;90.0;0; cpu_104=12.0%;;;0; memory_104=71.5%;80.0;90.0;0;
+```
+
+A guest which is not running is CRITICAL if its option "Start at boot" is set. Use `--expected-vm-status running` if all guests have to run, or `--ignore-vm-status` to ignore the status.
+
+Set limits per guest with `-w memory_101:90`. Exclude guests with `--ignore-vmid <VMID>` or `--ignore-pools <NAME>`.
+
+Check a single guest:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm
 OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;; memory=8.33%;;
@@ -442,7 +456,7 @@ OK - VM 'test-vm' is stopped on node 'node1'
 
 Proxmox VE sets the status of a stopped VM to `prelaunch` during a backup. Accept both with `--expected-vm-status stopped,prelaunch`.
 
-For host-alive checks without gathering performance data, use `vm_status` instead of `vm`. The parameters are the same as with `vm`.
+For host-alive checks without gathering performance data, use `vm-status` instead of `vm`. The parameters are the same as with `vm`.
 
 **Check swap usage**
 ```

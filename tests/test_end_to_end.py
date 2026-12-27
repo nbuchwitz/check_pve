@@ -77,6 +77,23 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
     }
 
 
+def guest(vmid: int, name: str, mem: int = 10, **values: Any) -> Dict[str, Any]:
+    """Get a guest as listed in cluster/resources."""
+    return {
+        "type": "qemu",
+        "vmid": vmid,
+        "name": name,
+        "node": "n1",
+        "status": "running",
+        "cpu": 0.01,
+        "mem": mem * GIB,
+        "maxmem": 100 * GIB,
+        "disk": 5 * GIB,
+        "maxdisk": 100 * GIB,
+        **values,
+    }
+
+
 def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[int, str]:
     """Run the plugin against a fake API and return exit code and output."""
 
@@ -211,6 +228,90 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             3,
             "'nfs' can not be selected with --name and ignored",
             id="storage selected and ignored",
+        ),
+        pytest.param(
+            "-m vm -n n1 -w memory:80 -c memory:90,memory_104:98 --ignore-vmid 105 --ignore-pools lab",
+            {
+                "cluster/resources": [
+                    guest(101, "web", mem=85),
+                    guest(104, "db", mem=95),
+                    guest(105, "ignored", mem=99),
+                    guest(106, "ignored pool", mem=99),
+                    guest(107, "other node", mem=99, node="n2"),
+                    guest(108, "template", status="stopped", template=1),
+                    guest(110, "test", status="stopped"),
+                    guest(111, "ct", type="lxc"),
+                ],
+                "nodes/n1/qemu/110/config": {"name": "test"},
+                "pools": [{"members": [{"vmid": 106}, {"storage": "local"}]}],
+            },
+            1,
+            "2 of 4 guests have problems, 3 running, 1 stopped:\n"
+            "- web (101): running, CPU 1.0 %, memory 85.0 % (WARNING)\n"
+            "- db (104): running, CPU 1.0 %, memory 95.0 % (WARNING)\n"
+            "- test (110): stopped\n"
+            "- ct (111): running, CPU 1.0 %, memory 10.0 %, disk 5.0 %|cpu_101=1.0%;;;0;",
+            id="all guests of a node",
+        ),
+        pytest.param(
+            "-m vm-status",
+            {
+                "cluster/resources": [
+                    guest(101, "web"),
+                    guest(102, "crashed", status="stopped"),
+                    guest(103, "timeout", status="stopped"),
+                    guest(104, "after timeout", status="stopped"),
+                    guest(105, "offline node", status="unknown"),
+                ],
+                "nodes/n1/qemu/102/config": {"onboot": 1},
+                "nodes/n1/qemu/103/config": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "- crashed (102): stopped, but starts at boot (CRITICAL)\n"
+            "- timeout (103): stopped, could not check if it starts at boot (UNKNOWN)\n"
+            "- after timeout (104): stopped, could not check if it starts at boot (UNKNOWN)\n"
+            "- offline node (105): unknown (UNKNOWN)\n- web (101): running\n",
+            id="status of all guests",
+        ),
+        pytest.param(
+            "-m vm-status --expected-vm-status running",
+            {"cluster/resources": [guest(101, "web"), guest(102, "test", status="stopped")]},
+            2,
+            "- test (102): stopped, expected running (CRITICAL)",
+            id="all guests have to be running",
+        ),
+        pytest.param(
+            "-m vm -n n2",
+            {
+                "cluster/resources": [
+                    guest(101, "web"),
+                    guest(0, "", type="node", node="n2", template=1),
+                ]
+            },
+            0,
+            "No guests to check on node 'n2'",
+            id="node without guests",
+        ),
+        pytest.param(
+            "-m vm --ignore-pools lab",
+            {"cluster/resources": [guest(106, "web")], "pools": 403, "pools/lab": 403},
+            3,
+            "Unable to fetch members of pool 'lab'",
+            id="all guests with unreadable pool",
+        ),
+        pytest.param(
+            "-m vm -c memory_web:90",
+            {},
+            3,
+            "has no threshold 'memory_web'",
+            id="threshold with guest name",
+        ),
+        pytest.param(
+            "-m vm",
+            {"cluster/resources": [], "access/permissions": {"/vms": {}}},
+            3,
+            "No guests found (requires the 'VM.Audit' permission)",
+            id="all guests without permission",
         ),
         pytest.param(
             "-m task-queue -w running:10 -c running_tasks:5",
