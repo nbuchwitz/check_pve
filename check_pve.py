@@ -1201,8 +1201,8 @@ class CheckPVE:
                 if "vmid" in pool:
                     members.append(pool["vmid"])
         except RequestError:
-            print(
-                f"Unable to fetch members of pool '{pool}'. "
+            self.check_message += (
+                f"\nUnable to fetch members of pool '{pool}'. "
                 "Check if the name is correct and the role has the 'Pool.Audit' permission"
             )
 
