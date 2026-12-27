@@ -2408,6 +2408,7 @@ def parse_args(
         "-n",
         "--node",
         dest="node",
+        type=name_type,
         default=product.default_node,
         help=f"Node to check ({node_help})",
     )
