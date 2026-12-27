@@ -27,6 +27,13 @@ VM = {
     "maxdisk": 10,
 }
 NODES = [{"type": "node", "node": "n1", "status": "online"}]
+# Jobs without state are running or never ran
+PBS_JOBS = {
+    "admin/gc": [{"store": "ds1", "last-run-state": "OK"}],
+    "admin/prune": [{"store": "ds1", "id": "p-1"}],
+    "admin/verify": [],
+    "admin/sync": [],
+}
 # An estimate in the past means that the usage does not grow
 DATASTORE = {"store": "ds1", "total": 110, "used": 50, "avail": 50, "estimated-full-date": 1}
 PERMISSIONS = {
@@ -65,7 +72,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         params = kwargs.get("params") or {}
         if "since" in params:
             data = [task for task in data if task["starttime"] >= params["since"]]
-        if "limit" in params:
+        if params.get("limit"):
             data = data[: params["limit"]]
         return MagicMock(ok=True, json=lambda: {"data": data})
 
@@ -708,6 +715,131 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "Datastore 'ds1': local cache 50.0 % used|cache_usage_ds1=50.0%;;;0;",
             id="s3 datastore",
         ),
+        pytest.param(
+            "--product pbs -m jobs",
+            PBS_JOBS,
+            0,
+            "No failed jobs, 2 checked|failed_jobs=0;;;0;2",
+            id="pbs jobs",
+        ),
+        pytest.param(
+            "--product pbs -m jobs",
+            {
+                **PBS_JOBS,
+                "admin/verify": [
+                    {"store": "ds1", "id": "v-1", "last-run-state": "verification failed"}
+                ],
+            },
+            2,
+            "- Verify (ds1, v-1): verification failed",
+            id="pbs failed job",
+        ),
+        pytest.param(
+            "--product pbs -m jobs --ignore-datastore ds1",
+            {
+                **PBS_JOBS,
+                "admin/gc": [
+                    {"store": "ds1", "last-run-state": "error"},
+                    {"store": "ds2", "last-run-state": "OK"},
+                ],
+            },
+            0,
+            "No failed jobs, 1 checked",
+            id="pbs failed job of ignored datastore",
+        ),
+        pytest.param(
+            "--product pbs -m jobs",
+            {**PBS_JOBS, "admin/gc": [{"store": "ds1", "last-run-state": "unknown"}]},
+            1,
+            "- Garbage collection (ds1): unknown",
+            id="pbs interrupted job",
+        ),
+        pytest.param(
+            "--product pbs -m jobs --name ds9",
+            PBS_JOBS,
+            3,
+            "No jobs found",
+            id="pbs jobs of unknown datastore",
+        ),
+        pytest.param(
+            "--product pbs -m backup",
+            {
+                "nodes/localhost/tasks": [
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "OK",
+                    },
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "WARNINGS: 1",
+                    },
+                    {"worker_type": "backup", "worker_id": "ds1:vm/100", "starttime": NOW - 60},
+                    {
+                        "worker_type": "tape-backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "error",
+                    },
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 90000,
+                        "status": "error",
+                    },
+                ]
+            },
+            0,
+            "2 backup tasks successful, 0 backup tasks failed within the last 86400.0s",
+            id="pbs backups",
+        ),
+        pytest.param(
+            "--product pbs -m backup",
+            {
+                "nodes/localhost/tasks": [
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "OK",
+                    },
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "backup ended but finished flag is not set",
+                    },
+                ]
+            },
+            2,
+            "- ds1:vm/100: backup ended",
+            id="pbs failed backup",
+        ),
+        pytest.param(
+            "--product pbs -m backup --name ds2",
+            {
+                "nodes/localhost/tasks": [
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/100",
+                        "starttime": NOW - 60,
+                        "status": "error",
+                    },
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds2:ct/101",
+                        "starttime": NOW - 60,
+                        "status": "OK",
+                    },
+                ]
+            },
+            0,
+            "1 backup tasks successful, 0 backup",
+            id="pbs failed backup of other datastore",
+        ),
     ],
 )
 def test_exit_code_and_output(
@@ -843,7 +975,9 @@ def test_check_setup_pbs(capsys: pytest.CaptureFixture) -> None:
     assert "Datastore.Audit on /datastore is missing" in output
     assert "acl update / Audit --auth-id 'icinga@pve!id'" in output
     assert "pveum" not in output
-    assert "Optional" not in output
+    assert "Remote.Audit on /remote is missing" in output
+    assert "acl update /remote RemoteAudit --auth-id 'icinga@pve!id'" in output
+    assert "SDN.Audit" not in output
     assert "secret" not in output
     assert code == 1
 
@@ -870,7 +1004,7 @@ def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFix
 def test_readme_lists_all_modes() -> None:
     """Check that the usage in the README is up to date."""
     readme = (Path(__file__).parent.parent / "README.md").read_text()
-    pve_modes = sorted(name for name, mode in CHECK_MODES.items() if PVE in mode.products)
-    pbs_modes = sorted({mode.name for mode in CHECK_MODES.values() if PBS in mode.products})
+    pve_modes = sorted(CHECK_MODES[PVE])
+    pbs_modes = sorted({mode.name for mode in CHECK_MODES[PBS].values()})
     assert readme.count("{" + ",".join(pve_modes) + "}") == 2
     assert ", ".join(f"`{name}`" for name in pbs_modes) in readme

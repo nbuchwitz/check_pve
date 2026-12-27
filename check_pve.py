@@ -208,11 +208,10 @@ def requires_privilege(
 
 
 class CheckMode(NamedTuple):
-    """Check mode with the products it supports and the arguments it needs."""
+    """Check mode with the arguments it needs."""
 
     name: str
     check: Callable
-    products: Tuple[Product, ...]
     needs_node: bool
     needs_name: bool
     needs_guest: bool
@@ -224,8 +223,8 @@ class CheckMode(NamedTuple):
         return self.lower_limits or (metric or "").startswith(self.lower_metrics)
 
 
-# All spellings of the check modes
-CHECK_MODES: Dict[str, CheckMode] = {}
+# All spellings of the check modes for each product
+CHECK_MODES: Dict[Product, Dict[str, CheckMode]] = {PVE: {}, PBS: {}}
 
 
 def check_mode(
@@ -246,9 +245,10 @@ def check_mode(
 
     def register(check: Callable) -> Callable:
         mode = CheckMode(
-            name, check, products, needs_node, needs_name, needs_guest, lower_limits, lower_metrics
+            name, check, needs_node, needs_name, needs_guest, lower_limits, lower_metrics
         )
-        CHECK_MODES.update({spelling: mode for spelling in (name, *aliases)})
+        for product in products:
+            CHECK_MODES[product].update({spelling: mode for spelling in (name, *aliases)})
         return check
 
     return register
@@ -1386,14 +1386,6 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/storage/{name}/status")
         self.check_api_value(url, f"Usage of storage '{name}' is")
 
-    def _get_modes(self) -> Dict[str, CheckMode]:
-        """Get all spellings of the check modes which support the product."""
-        return {
-            spelling: mode
-            for spelling, mode in CHECK_MODES.items()
-            if self.product in mode.products
-        }
-
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
         permissions = self.request(self.get_url("access/permissions"), params={"path": path})
@@ -1472,7 +1464,7 @@ class CheckPVE:
 
         optional = [
             (mode, privilege)
-            for mode in dict.fromkeys(self._get_modes().values())
+            for mode in dict.fromkeys(CHECK_MODES[self.product].values())
             for privilege in getattr(mode.check, "privileges", ())
             if privilege.product is self.product
         ]
@@ -1493,7 +1485,7 @@ class CheckPVE:
 
         if missing_basic or missing_optional:
             if self.product is PBS:
-                self._print_pbs_commands()
+                self._print_pbs_commands(missing_basic, missing_optional)
             else:
                 self._print_pve_commands(missing_basic, missing_optional)
 
@@ -1505,10 +1497,15 @@ class CheckPVE:
             return None
         return f"{self.options.api_user}!{re.split('[=:]', self.options.api_token)[0]}"
 
-    def _print_pbs_commands(self) -> None:
+    def _print_pbs_commands(self, missing_basic: List[str], missing_optional: List[str]) -> None:
+        roles = ["/ Audit"] if missing_basic else []
+        if "Remote.Audit" in missing_optional:
+            roles.append("/remote RemoteAudit")
+
         print("\nTo add privileges, run as root on the Backup Server:")
-        for auth_id in filter(None, (self.options.api_user, self._get_token_user())):
-            print(f"  proxmox-backup-manager acl update / Audit --auth-id '{auth_id}'")
+        for role in roles:
+            for auth_id in filter(None, (self.options.api_user, self._get_token_user())):
+                print(f"  proxmox-backup-manager acl update {role} --auth-id '{auth_id}'")
 
     def _print_pve_commands(self, missing_basic: List[str], missing_optional: List[str]) -> None:
         assignee = f"--users '{self.options.api_user}'"
@@ -1533,8 +1530,7 @@ class CheckPVE:
         stores = [
             store
             for store in self.request(self.get_url("status/datastore-usage"))
-            if store["store"] not in self.options.ignore_datastores
-            and name in (None, store["store"])
+            if self._is_store_selected(store["store"])
         ]
         if not stores:
             self.check_result = CheckState.UNKNOWN
@@ -1634,6 +1630,90 @@ class CheckPVE:
             )
 
         return state, ", ".join(details)
+
+    def _is_store_selected(self, store: str) -> bool:
+        """Check if a datastore is selected with --name and not ignored."""
+        return self.options.name in (None, store) and store not in self.options.ignore_datastores
+
+    @check_mode("jobs", products=(PBS,))
+    @requires_privilege("/remote", "Remote.Audit", purpose="to check sync jobs", product=PBS)
+    def check_jobs(self) -> None:
+        """Check the last run of all jobs."""
+        count = 0
+        failed = []
+        for job_type, path, params in (
+            ("Garbage collection", "gc", {}),
+            ("Prune", "prune", {}),
+            ("Verify", "verify", {}),
+            ("Sync", "sync", {"sync-direction": "all"}),
+        ):
+            for job in self.request(self.get_url(f"admin/{path}"), params=params):
+                if not self._is_store_selected(job["store"]):
+                    continue
+
+                count += 1
+                # Missing if the job is running or never ran
+                state = job.get("last-run-state") or "OK"
+                if self._is_task_failed(state):
+                    name = f"{job['store']}, {job['id']}" if "id" in job else job["store"]
+                    failed.append(f"- {job_type} ({name}): {state}")
+                    # Interrupted, e.g. by a reboot
+                    if state != "unknown":
+                        self.check_result = CheckState.CRITICAL
+                    elif self.check_result == CheckState.OK:
+                        self.check_result = CheckState.WARNING
+
+        if not count:
+            self.check_result = CheckState.UNKNOWN
+            self.check_message = (
+                "No jobs found. Check if the API user has the 'Datastore.Audit' privilege"
+            )
+            return
+
+        if failed:
+            self.check_message = f"The last run of {len(failed)} of {count} jobs failed:\n"
+            self.check_message += "\n".join(failed)
+        else:
+            self.check_message = f"No failed jobs, {count} checked"
+        self.add_perfdata("failed_jobs", len(failed), unit="", max=count)
+
+    @check_mode("backup", products=(PBS,))
+    def check_pbs_backup(self) -> None:
+        """Check for failed backup tasks."""
+        delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
+        tasks = self.request(
+            self.get_url(f"nodes/{self.options.node}/tasks"),
+            params={
+                "since": int(datetime.now().timestamp() - delta.value),
+                "typefilter": "backup",
+                "limit": 0,
+            },
+        )
+
+        success = 0
+        failed = []
+        for task in tasks:
+            # The filter also matches tape backups. Running tasks have no status.
+            if task["worker_type"] != "backup" or not task.get("status"):
+                continue
+
+            # Format: <datastore>:<type>/<id>
+            name = task.get("worker_id") or ""
+            if not self._is_store_selected(name.split(":")[0]):
+                continue
+
+            if self._is_task_failed(task["status"]):
+                failed.append(f"- {name}: {task['status']}")
+            else:
+                success += 1
+
+        self.check_message = (
+            f"{success} backup tasks successful, {len(failed)} backup tasks failed "
+            f"within the last {delta.value}s"
+        )
+        if failed:
+            self.check_result = CheckState.CRITICAL
+            self.check_message += "\n" + "\n".join(failed)
 
     @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
@@ -2007,7 +2087,7 @@ class CheckPVE:
 
         self.check_result = CheckState.OK
 
-        CHECK_MODES[self.options.mode].check(self)
+        CHECK_MODES[self.product][self.options.mode].check(self)
 
         self.check_output()
 
@@ -2023,7 +2103,7 @@ class CheckPVE:
         product_args = product_parser.parse_known_args(argv)[0]
         self.product = PRODUCTS.get(product_args.product, PVE)
         short = self.product.short
-        modes = self._get_modes()
+        modes = CHECK_MODES[self.product]
 
         p = ArgumentParser(description=f"Check command for {self.product.name} via API")
 
@@ -2141,7 +2221,7 @@ class CheckPVE:
                 dest="ignore_datastores",
                 action="append",
                 metavar="NAME",
-                help="Ignore datastore NAME in checks",
+                help="Ignore datastore NAME and its jobs and backups in checks",
                 default=[],
             )
 
