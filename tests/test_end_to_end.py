@@ -123,7 +123,7 @@ def run(
         if timeouts is not None:
             timeouts.append(kwargs["timeout"])
         path = url.split("/api2/json/")[1]
-        data = api.get(path, 403) if path.endswith("/log") else api[path]
+        data = api.get(path, 403) if path.endswith("/log") else {"cluster/backup": [], **api}[path]
         if isinstance(data, Exception):
             raise data
         if isinstance(data, bytes):
@@ -143,6 +143,9 @@ def run(
             if params["ns"] == "broken":
                 return MagicMock(ok=False, status_code=500, reason="error")
             data = [group for group in data if group["ns"] == params["ns"]]
+        if "iterations" in params:
+            data = [event for event in data if event["timestamp"] > params["starttime"]]
+            data = data[: params["iterations"]]
         if params.get("limit"):
             data = data[: params["limit"]]
         return MagicMock(ok=True, json=lambda: {"data": data})
@@ -2069,3 +2072,87 @@ def test_icinga_absolute_limits(flag: str, variable: str, capsys: pytest.Capture
     code, output = run(f"-m memory -n n1 {flag} -w 3000", HALF_USED_MEMORY, capsys)
     assert code == 1
     assert "4096.0 MiB" in output
+
+
+def backup_api(job: Dict, planned: int, *tasks: Dict) -> Dict[str, Any]:
+    """Get a cluster of two nodes with a backup job and the given tasks."""
+    return {
+        "cluster/resources": [*NODES, {**NODES[0], "node": "n2"}],
+        "cluster/backup-info/not-backed-up": [],
+        "cluster/backup": [{"id": "nightly", "schedule": "23:00", **job}],
+        "cluster/jobs/schedule-analyze": [{"timestamp": planned}, {"timestamp": NOW + 3600}],
+        **{f"nodes/{n}/tasks": [t for t in tasks if t["node"] == n] for n in ("n1", "n2")},
+    }
+
+
+def backup_task(node: str, age: int, status: str = "OK") -> Dict[str, Any]:
+    """Get a backup task which started the given seconds ago."""
+    return {"node": node, "starttime": NOW - age, "status": status, "id": "", "upid": "UPID"}
+
+
+@pytest.mark.parametrize(
+    "args, job, age, tasks, missed",
+    [
+        pytest.param("", {"all": 1}, 3600, [], "n1, n2", id="never started"),
+        pytest.param("", {"all": 1}, 3600, [backup_task("n1", 3590)], "n2", id="one node"),
+        pytest.param("-n n1", {"all": 1}, 3600, [], "n1", id="selected node"),
+        pytest.param("", {"all": 1, "node": "n2"}, 3600, [], "n2", id="job of a node"),
+        pytest.param("-n n1", {"all": 1, "node": "n2"}, 3600, [], None, id="other node"),
+        pytest.param("", {"vmid": "100"}, 3600, [], "any node", id="job of a guest"),
+        pytest.param(
+            "", {"pool": "lab"}, 3600, [backup_task("n2", 3590)], None, id="started on a node"
+        ),
+        pytest.param("-n n1", {"vmid": "100"}, 3600, [], None, id="guest may be elsewhere"),
+        pytest.param("", {"all": 1, "enabled": 0}, 3600, [], None, id="disabled"),
+        pytest.param("", {"all": 1}, 60, [], None, id="about to start"),
+        pytest.param("--ignore-no-backup", {"all": 1}, 3600, [], None, id="ignored"),
+        pytest.param("-n n1", {"all": 1}, 3600, [backup_task("n1", 7200)], "n1", id="older backup"),
+        pytest.param(
+            "-n n1", {"all": 1}, 3600, [backup_task("n1", 7200, "RUNNING")], None, id="running"
+        ),
+    ],
+)
+def test_missed_backup_jobs(
+    args: str,
+    job: Dict,
+    age: int,
+    tasks: List[Dict],
+    missed: Optional[str],
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """Warn if no backup started since the planned time."""
+    code, output = run(f"-m backup {args}", backup_api(job, NOW - age, *tasks), capsys)
+    assert code == (1 if missed else 0)
+    assert re.findall(r"job 'nightly' at .{16} on (.+)", output) == ([missed] if missed else [])
+
+
+def test_missed_run_of_frequent_job(capsys: pytest.CaptureFixture) -> None:
+    """The API only returns 100 planned runs at once."""
+    api = backup_api({"all": 1}, NOW, backup_task("n1", 25000))
+    runs = [{"timestamp": NOW - 86400 + 600 * i} for i in range(1, 300)]
+    api["cluster/jobs/schedule-analyze"] = runs
+    code, output = run("-m backup -n n1", api, capsys)
+    assert code == 1
+    assert "No backup since" in output
+
+
+@pytest.mark.parametrize("job, code", [({"all": 1}, 1), ({"vmid": "100"}, 3)])
+def test_missed_backup_and_unreadable_node(
+    job: Dict, code: int, capsys: pytest.CaptureFixture
+) -> None:
+    """A backup could have started on a node which can not be read."""
+    api = {**backup_api(job, NOW - 3600), "nodes/n2/tasks": 500}
+    result, output = run("-m backup", api, capsys)
+    assert result == code
+    assert ("No backup since" in output) == (code == 1)
+
+
+@pytest.mark.parametrize("path", ["cluster/backup", "cluster/jobs/schedule-analyze"])
+def test_unreadable_backup_jobs(path: str, capsys: pytest.CaptureFixture) -> None:
+    """Keep failed backups if the jobs can not be read."""
+    api = {**backup_api({"all": 1}, NOW - 3600), path: 403}
+    code, output = run("-m backup", api, capsys)
+    assert code == 3
+    assert "Could not check for missed backup jobs" in output
+    api["nodes/n1/tasks"] = [failed_backup("n1")]
+    assert run("-m backup", api, capsys)[0] == 2

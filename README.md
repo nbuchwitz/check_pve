@@ -16,7 +16,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 
 | Mode | Checks | VE | Backup Server |
 |------|--------|:--:|:-------------:|
-| `backup` | Failed backups, on Proxmox VE also guests without backup schedule | ✓ | ✓ |
+| `backup` | Failed backups, on Proxmox VE also missed jobs and guests without backup schedule | ✓ | ✓ |
 | `backup-age` | Age of the last backup of each guest and host |  | ✓ |
 | `ceph-health` | Health of the Ceph cluster | ✓ |  |
 | `certificate` | Expiry of the node certificates | ✓ |  |
@@ -532,7 +532,9 @@ Exclude a guest from the schedule check with `--ignore-vmid`. Failed tasks still
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup --ignore-vmid 123
 ```
 
-Use `--ignore-no-backup` to skip the schedule check.
+The check warns if no backup started since the last planned run of a job. Jobs for all guests are checked on each node. Jobs for selected guests or a pool need a backup on any node and are skipped with `--node`. Any other backup, including a manual one, hides a missed job. New and changed jobs can cause a warning until their next run.
+
+Use `--ignore-no-backup` to skip the check for unscheduled guests and missed jobs.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup --ignore-no-backup
 ```

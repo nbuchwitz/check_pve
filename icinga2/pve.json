@@ -35,7 +35,7 @@
                     "value": "$pve_ignore_interfaces$"
                 },
                 "--ignore-no-backup": {
-                    "description": "Ignore not backed up VM",
+                    "description": "Ignore guests without backup schedule and missed backup jobs",
                     "set_if": "$pve_ignore_no_backup$",
                     "set_if_format": "string"
                 },
@@ -1289,7 +1289,7 @@
             "uuid": "af4493a0-0aaa-405f-956e-087b620892b3",
             "varname": "pve_ignore_no_backup",
             "caption": "PVE: Ignore No Backup?",
-            "description": "Ignore not backed up VM",
+            "description": "Ignore guests without backup schedule and missed backup jobs",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
             "format": null,
             "settings": {},
