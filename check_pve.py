@@ -1892,21 +1892,11 @@ class CheckPVE:
             return
 
         try:
-            guests = self.api.get("cluster/backup-info/not-backed-up")
+            uncovered = self._unscheduled_guests()
         except RequestError as e:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not check for guests without backup: {e.message}"
             return
-
-        uncovered = {guest["vmid"] for guest in guests} - set(self.options.ignore_vmids)
-        if not uncovered:
-            return
-
-        for pool in self.options.ignore_pools:
-            try:
-                uncovered.difference_update(self._get_pool_members(pool))
-            except RequestError as e:
-                self.check_message += f"\n{e.message}"
 
         if uncovered:
             self.raise_result(CheckState.WARNING)
@@ -1914,6 +1904,33 @@ class CheckPVE:
                 "\nThere are unignored guests not covered by any backup schedule: "
                 + ", ".join(map(str, sorted(uncovered)))
             )
+
+    def _unscheduled_guests(self) -> Set[int]:
+        """Find guests without a schedule after applying exclusions and the node filter."""
+        guests = self.api.get("cluster/backup-info/not-backed-up")
+        uncovered = {guest["vmid"] for guest in guests} - set(self.options.ignore_vmids)
+        if not uncovered:
+            return uncovered
+
+        for pool in self.options.ignore_pools:
+            try:
+                uncovered.difference_update(self._get_pool_members(pool))
+            except RequestError as e:
+                self.check_message += f"\n{e.message}"
+
+        if uncovered and self.options.node:
+            # The schedule API omits node names.
+            locations = {vm["vmid"]: vm["node"] for vm in self._get_guests()}
+
+            missing = uncovered - locations.keys()
+            if missing:
+                self.raise_result(CheckState.UNKNOWN)
+                self.check_message += "\nCould not locate guests: " + ", ".join(
+                    map(str, sorted(missing))
+                )
+            uncovered = {vmid for vmid in uncovered if locations.get(vmid) == self.options.node}
+
+        return uncovered
 
     def _list_failed_backups(self, tasks: List[Dict]) -> None:
         """Add the reasons of failed backup tasks to the message, the latest first."""

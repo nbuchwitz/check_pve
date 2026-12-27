@@ -2018,3 +2018,26 @@ def test_version_without_repoid(minimum: str, expected: int, capsys: pytest.Capt
     code, output = run(f"-m version -V {minimum}", {"version": {"version": "9.0"}}, capsys)
     assert code == expected
     assert "version '9.0' is" in output
+
+
+@pytest.mark.parametrize(
+    "ids, expected, message",
+    [
+        ([101], 0, "0 backup tasks failed"),
+        ([100, 101], 1, "backup schedule: 100"),
+        ([102], 3, "Could not locate guests: 102"),
+    ],
+)
+def test_node_backup_schedule(
+    ids: List[int], expected: int, message: str, capsys: pytest.CaptureFixture
+) -> None:
+    """Only unscheduled guests on the selected node should trigger warnings."""
+    api = {
+        "cluster/resources": [*NODES, VM, guest(101, "db", node="n2")],
+        "nodes/n1/tasks": [],
+        "cluster/backup-info/not-backed-up": [{"vmid": vmid} for vmid in ids],
+    }
+    code, output = run("-m backup -n n1", api, capsys)
+    assert code == expected
+    assert message in output
+    assert "101" not in output
