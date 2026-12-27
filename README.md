@@ -63,10 +63,22 @@ Create a role named `Monitoring` and assign necessary privileges:
 
 ```
 pveum roleadd Monitoring
-pveum rolemod Monitoring --privs Sys.Audit,Datastore.Audit,VM.Audit,SDN.Audit,Pool.Audit
+pveum rolemod Monitoring --privs Sys.Audit,Datastore.Audit,VM.Audit
 ```
 
-`SDN.Audit` is needed for bridges in `network-status` and `Pool.Audit` for `--ignore-pools`. Before pve-manager 9.2.31, `updates` also needs `Sys.Modify`.
+These basic privileges are sufficient for nearly all checks. Some checks need optional privileges:
+
+| Privilege    | Only needed for                          |
+|--------------|------------------------------------------|
+| `SDN.Audit`  | `network-status` to check bridges        |
+| `Pool.Audit` | `backup` with `--ignore-pools`           |
+| `Sys.Modify` | `updates` before pve-manager 9.2.31      |
+
+Add those you need to the role:
+
+```
+pveum rolemod Monitoring --append --privs SDN.Audit,Pool.Audit
+```
 
 **Important:** The `VM.Monitor` privilege was removed in Proxmox VE 9.0; on older versions it may still be required.
 
@@ -111,6 +123,34 @@ pveum acl modify / --users monitoring@pve --roles Monitoring
 
 For more information about the Proxmox VE privilege system, see the [documentation](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#_strong_pveum_strong_proxmox_ve_user_manager).
 
+### Test the setup
+
+Test the connection, the login and the privileges:
+
+```
+./check_pve.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> --check-setup
+OK       Connected to pve.example.com
+OK       Certificate is valid
+OK       Logged in as monitoring@pve
+OK       Proxmox VE 9.3.1
+OK       Nodes: node1, node2
+
+Basic privileges:
+OK       Sys.Audit on /
+OK       Datastore.Audit on /storage
+OK       VM.Audit on /vms
+
+Optional privileges:
+OK       Pool.Audit on /pool
+         only needed for backup with --ignore-pools
+WARNING  SDN.Audit or SDN.Use on /sdn/zones/localnetwork is missing
+         only needed for network-status to check bridges
+...
+```
+
+The output contains hints for errors and the `pveum` commands to add missing privileges. The exit code is 1 if anything failed. Missing optional privileges are only a warning.
+
+Privileges which are only granted for single guests or storages are not taken into account.
 
 ## Usage
 
@@ -136,7 +176,7 @@ The service sets are split into two parts - one for cluster wide checks (e.g., `
 usage: check_pve.py [-h] [--version] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER] [-p API_PASSWORD |
                     -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
                     [-m {cluster,version,cpu,memory,swap,storage,io_wait,io-wait,updates,services,subscription,vm,vm_status,vm-status,replication,disk-health,ceph-health,zfs-health,zfs-fragmentation,backup,snapshot-age,network-status,task-queue,certificate}]
-                    [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
+                    [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
                     [--ignore-pools NAME] [--ignore-interface NAME] [--ignore-no-backup]
                     [-w THRESHOLD_WARNING] [-c THRESHOLD_CRITICAL] [-M] [-V MIN_VERSION]
@@ -168,6 +208,7 @@ API Options:
 Check Options:
   -m, --mode {cluster,version,cpu,memory,swap,storage,io_wait,io-wait,updates,services,subscription,vm,vm_status,vm-status,replication,disk-health,ceph-health,zfs-health,zfs-fragmentation,backup,snapshot-age,network-status,task-queue,certificate}
                         Mode to use.
+  --check-setup         Test connection, login and privileges of the API user and exit
   -n, --node NODE       Node to check (optional for cluster, version, vm, vm-status, ceph-health, backup,
                         snapshot-age, task-queue and certificate)
   --name NAME           Name of storage, vm, or container
