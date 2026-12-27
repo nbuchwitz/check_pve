@@ -756,6 +756,25 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message = "Cluster is unhealthy - no quorum"
 
+    @check_mode("qdevice", needs_node=False)
+    def check_qdevice(self) -> None:
+        """Check if the node of the API endpoint is connected to the QDevice."""
+        data = self.request(self.get_url("cluster/config/qdevice"))
+
+        if not data:
+            self.check_result = CheckState.CRITICAL
+            self.check_message = "QDevice is not set up or its service is not running"
+            return
+
+        state = data.get("State", "unknown")
+        host = data.get("QNetd host", "unknown")
+        if state == "Connected":
+            self.check_result = CheckState.OK
+            self.check_message = f"QDevice is connected to {host}"
+        else:
+            self.check_result = CheckState.CRITICAL
+            self.check_message = f"QDevice is not connected to {host} (state: {state})"
+
     @check_mode("zfs-fragmentation")
     def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
