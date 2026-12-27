@@ -151,13 +151,22 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         ),
         pytest.param(
             "-m storage -n n1 --name nfs",
-            {
-                "nodes/n1/storage": [{"storage": "nfs", "active": 0}],
-                "nodes/n1/storage/nfs/status": {"active": 0, "used": 0, "total": 0},
-            },
+            {"nodes/n1/storage": [{"storage": "nfs", "active": 0, "used": 0, "total": 0}]},
             2,
             "is inactive",
             id="offline storage",
+        ),
+        pytest.param(
+            "-m storage -n n1 --name nfs -w 80 -c 90",
+            {
+                "nodes/n1/storage": [
+                    {"storage": "local", "active": 1, "used": 10 * GIB, "total": 100 * GIB},
+                    {"storage": "nfs", "active": 1, "used": 95 * GIB, "total": 100 * GIB},
+                ]
+            },
+            2,
+            "Usage of storage 'nfs' is 95.0 %|usage=95.0%;80.0;90.0;",
+            id="full storage",
         ),
         pytest.param(
             "-m zfs-fragmentation -n n1 -c fragmentation_rpool:50",
