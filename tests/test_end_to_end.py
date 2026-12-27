@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from check_pve import CHECK_MODES, CheckState, main
+from check_pve import CHECK_MODES, PBS, PVE, CheckState, main
 
 GIB = 2**30
 NOW = int(time.time())
@@ -481,6 +481,90 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "10000 backup tasks successful, 1 backup tasks failed",
             id="failed backup in a long task history",
         ),
+        pytest.param(
+            "--product pbs -m services",
+            {
+                "nodes/localhost/services": [
+                    {"name": "cron", "desc": "cron", "state": "running", "unit-state": "enabled"}
+                ]
+            },
+            0,
+            "All services are running",
+            id="pbs running service",
+        ),
+        pytest.param(
+            "--product pbs -m services",
+            {
+                "nodes/localhost/services": [
+                    {"name": "cron", "desc": "cron", "state": "dead", "unit-state": "disabled"}
+                ]
+            },
+            0,
+            "All services are running",
+            id="pbs disabled service",
+        ),
+        pytest.param(
+            "--product pbs -m services",
+            {
+                "nodes/localhost/services": [
+                    {"name": "cron", "desc": "cron", "state": "dead", "unit-state": "enabled"}
+                ]
+            },
+            2,
+            "cron",
+            id="pbs stopped service",
+        ),
+        pytest.param(
+            "--product pbs -m services",
+            {
+                "nodes/localhost/services": [
+                    {"name": "cron", "desc": "cron", "state": "failed", "unit-state": "static"}
+                ]
+            },
+            2,
+            "cron",
+            id="pbs failed service",
+        ),
+        pytest.param(
+            "--product pbs -m disk-health",
+            {
+                "nodes/localhost/disks/list": [
+                    {"devpath": "/dev/sda", "status": "passed", "wearout": 90.0},
+                    {"devpath": "/dev/sdb", "status": "passed", "wearout": None},
+                ]
+            },
+            0,
+            "All disks are healthy",
+            id="pbs healthy disk",
+        ),
+        pytest.param(
+            "--product pbs -m disk-health",
+            {"nodes/localhost/disks/list": [{"devpath": "/dev/sda", "status": "failed"}]},
+            2,
+            "1 of 1 disks failed",
+            id="pbs failed disk",
+        ),
+        pytest.param(
+            "--product pbs -m cpu -w 80 -c 90",
+            {"nodes/localhost/status": {"cpu": 0.95}},
+            2,
+            "CPU usage is 95.0 %",
+            id="pbs cpu",
+        ),
+        pytest.param(
+            "--product pbs -m ceph-health",
+            {},
+            3,
+            "invalid choice: 'ceph-health'",
+            id="pbs without support for mode",
+        ),
+        pytest.param(
+            "--product pbs -m cpu --vmid 100",
+            {},
+            3,
+            "unrecognized arguments: --vmid",
+            id="pbs without support for option",
+        ),
     ],
 )
 def test_exit_code_and_output(
@@ -560,7 +644,71 @@ def test_check_setup_failure(
     assert code == 1
 
 
+@pytest.mark.parametrize(
+    "args, url, headers, cookies",
+    [
+        pytest.param(
+            "-t id=se=cret",
+            "https://host:8006/api2/json/version",
+            {"Authorization": "PVEAPIToken=user@pam!id=se=cret"},
+            {},
+            id="pve token",
+        ),
+        pytest.param(
+            "--product pbs -t id=se=cret",
+            "https://host:8007/api2/json/version",
+            {"Authorization": "PBSAPIToken=user@pam!id:se=cret"},
+            {},
+            id="pbs token",
+        ),
+        pytest.param(
+            "-p secret",
+            "https://host:8006/api2/json/version",
+            {},
+            {"PVEAuthCookie": "ticket"},
+            id="pve password",
+        ),
+        pytest.param(
+            "--product pbs --api-port 443 -p secret",
+            "https://host:443/api2/json/version",
+            {},
+            {"PBSAuthCookie": "ticket"},
+            id="pbs password and custom port",
+        ),
+    ],
+)
+def test_login(args: str, url: str, headers: Dict[str, str], cookies: Dict[str, str]) -> None:
+    """Check port and credentials, which differ between the products."""
+    argv = ["check_pve.py", "-e", "host", "-u", "user@pam", "-m", "version", *shlex.split(args)]
+    login = MagicMock(ok=True, json=lambda: {"data": {"ticket": "ticket"}})
+    result = MagicMock(ok=True, json=lambda: {"data": {"version": "4.1", "repoid": "abc"}})
+    with patch.object(sys, "argv", argv), patch("check_pve.requests.post", return_value=login):
+        with patch("check_pve.requests.get", return_value=result) as get, pytest.raises(SystemExit):
+            main()
+
+    assert get.call_args.args == (url,)
+    assert get.call_args.kwargs["headers"] == headers
+    assert get.call_args.kwargs["cookies"] == cookies
+
+
+def test_check_setup_pbs(capsys: pytest.CaptureFixture) -> None:
+    """Check that only the privileges and commands of the Backup Server are shown."""
+    api = {"version": {"version": "4.1"}, "access/permissions": {"/": {"Sys.Audit": True}}}
+    code, output = run("--product pbs --check-setup", api, capsys)
+
+    assert "Proxmox Backup Server 4.1" in output
+    assert "Datastore.Audit on /datastore is missing" in output
+    assert "acl update / Audit --auth-id 'icinga@pve!id'" in output
+    assert "pveum" not in output
+    assert "Optional" not in output
+    assert "secret" not in output
+    assert code == 1
+
+
 def test_readme_lists_all_modes() -> None:
     """Check that the usage in the README is up to date."""
     readme = (Path(__file__).parent.parent / "README.md").read_text()
-    assert readme.count("{" + ",".join(sorted(CHECK_MODES)) + "}") == 2
+    pve_modes = sorted(name for name, mode in CHECK_MODES.items() if PVE in mode.products)
+    pbs_modes = sorted({mode.name for mode in CHECK_MODES.values() if PBS in mode.products})
+    assert readme.count("{" + ",".join(pve_modes) + "}") == 2
+    assert ", ".join(f"`{name}`" for name in pbs_modes) in readme
