@@ -51,19 +51,13 @@ def compare_thresholds(
     threshold_warning: Dict, threshold_critical: Dict, comparator: Callable
 ) -> bool:
     """Perform sanity checks on thresholds parameters (used for argparse validation)."""
-    ok = True
-    keys = set(list(threshold_warning.keys()) + list(threshold_critical.keys()))
-    for key in keys:
-        if (key in threshold_warning and key in threshold_critical) or (
-            None in threshold_warning and None in threshold_critical
-        ):
-            ok = ok and comparator(threshold_warning[key], threshold_critical[key])
-        elif key in threshold_warning and None in threshold_critical:
-            ok = ok and comparator(threshold_warning[key], threshold_critical[None])
-        elif key in threshold_critical and None in threshold_warning:
-            ok = ok and comparator(threshold_warning[None], threshold_critical[key])
+    for key in {*threshold_warning, *threshold_critical}:
+        warning = threshold_warning.get(key, threshold_warning.get(None))
+        critical = threshold_critical.get(key, threshold_critical.get(None))
+        if warning and critical and not comparator(warning, critical):
+            return False
 
-    return ok
+    return True
 
 
 class CheckState(Enum):
@@ -423,7 +417,7 @@ class CheckPVE:
 
         return result["ticket"]
 
-    def check_api_value(self, url: StopIteration, message: str, **kwargs: Dict) -> None:
+    def check_api_value(self, url: str, message: str, **kwargs: Dict) -> None:
         """Perform simple threshold based check command."""
         result = self.request(url)
 
@@ -450,25 +444,15 @@ class CheckPVE:
             primary = next(iter(values))
             message += f" {values[primary]} %"
 
-        is_warning = False
-        is_critical = False
+        self.check_message = message
+        self.check_result = CheckState.OK
         for metric, value in values.items():
             warning = self.threshold_warning(metric, use_default=metric == primary)
             critical = self.threshold_critical(metric, use_default=metric == primary)
-            is_warning = is_warning or (warning is not None and warning.check(value))
-            is_critical = is_critical or (critical is not None and critical.check(value))
-
+            self.raise_result(self.get_state(value, warning, critical))
             self.add_perfdata(
                 metric, value, warning=warning, critical=critical, **perfdata_args.get(metric, {})
             )
-
-        self.check_message = message
-        if is_critical:
-            self.check_result = CheckState.CRITICAL
-        elif is_warning:
-            self.check_result = CheckState.WARNING
-        else:
-            self.check_result = CheckState.OK
 
     @check_mode("vm", needs_node=False, needs_guest=True)
     def check_vm(self) -> None:
@@ -551,9 +535,7 @@ class CheckPVE:
                         {"cpu": cpu, "memory": memory, "disk": disk}, message=self.check_message
                     )
                     # Thresholds must not hide a wrong status or node
-                    self.check_result = max(
-                        status_result, self.check_result, key=lambda state: state.value
-                    )
+                    self.raise_result(status_result)
 
                 found = True
                 break
@@ -587,8 +569,7 @@ class CheckPVE:
             # The Backup Server uses "status" with lowercase values
             health = disk.get("health") or disk.get("status", "unknown").upper()
             if health in ("UNKNOWN", "SMART Disabled"):
-                if self.check_result != CheckState.CRITICAL:
-                    self.check_result = CheckState.WARNING
+                self.raise_result(CheckState.WARNING)
                 unknown.append({"serial": serial, "device": disk["devpath"]})
 
             elif health not in ("PASSED", "OK"):
@@ -599,13 +580,17 @@ class CheckPVE:
                 metric = f"wearout_{name}"
                 self.add_perfdata(metric, disk["wearout"], lower=True)
 
-                state = self._get_wearout_state(metric, float(disk["wearout"]))
+                state = self.get_state(
+                    float(disk["wearout"]),
+                    self.threshold_warning(metric),
+                    self.threshold_critical(metric),
+                    lower=True,
+                )
                 if state != CheckState.OK:
                     worn.append(
                         {"serial": serial, "device": disk["devpath"], "wearout": disk["wearout"]}
                     )
-                    if self.check_result != CheckState.CRITICAL:
-                        self.check_result = state
+                    self.raise_result(state)
 
         if failed:
             self.check_message = f"{len(failed)} of {len(disks)} disks failed the health test:\n"
@@ -630,17 +615,6 @@ class CheckPVE:
 
         if not failed and not unknown and not worn:
             self.check_message = "All disks are healthy"
-
-    def _get_wearout_state(self, metric: str, value: float) -> CheckState:
-        critical = self.threshold_critical(metric)
-        if critical is not None and critical.check(value, lower=True):
-            return CheckState.CRITICAL
-
-        warning = self.threshold_warning(metric)
-        if warning is not None and warning.check(value, lower=True):
-            return CheckState.WARNING
-
-        return CheckState.OK
 
     @check_mode("replication")
     def check_replication(self) -> None:
@@ -876,70 +850,42 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
         data = self.request(url)
 
-        warnings = []
-        critical = []
-        found = name is None
-        for pool in data:
-            found = found or name == pool["name"]
-            if (name is not None and name == pool["name"]) or name is None:
-                key = "fragmentation"
-                if name is None:
-                    key += f"_{pool['name']}"
-
-                threshold_name = f"fragmentation_{pool['name']}"
-                threshold_warning = self.threshold_warning(threshold_name)
-                threshold_critical = self.threshold_critical(threshold_name)
-                self.add_perfdata(
-                    key, pool["frag"], warning=threshold_warning, critical=threshold_critical
-                )
-
-                if threshold_critical is not None and pool["frag"] > float(
-                    threshold_critical.value
-                ):
-                    critical.append(pool)
-                elif threshold_warning is not None and pool["frag"] > float(
-                    threshold_warning.value
-                ):
-                    warnings.append(pool)
-
-        if not found:
+        above = []
+        pools = [pool for pool in data if name in (None, pool["name"])]
+        if name is not None and not pools:
             self.check_result = CheckState.UNKNOWN
             self.check_message = f"Could not fetch fragmentation of ZFS pool '{name}'"
-        else:
-            if warnings or critical:
-                value = None
-                if critical:
-                    self.check_result = CheckState.CRITICAL
-                    if name is not None:
-                        value = critical[0]["frag"]
-                else:
-                    self.check_result = CheckState.WARNING
-                    if name is not None:
-                        value = warnings[0]["frag"]
+            return
 
-                if name is not None:
-                    self.check_message = (
-                        f"Fragmentation of ZFS pool '{name}' is above thresholds: {value} %"
-                    )
-                else:
-                    pool_above = len(warnings) + len(critical)
-                    message = (
-                        f"{pool_above} of {len(data)} ZFS pools are above fragmentation "
-                        "thresholds:\n\n"
-                    )
-                    message += "\n".join(
-                        [f"- {pool['name']} ({pool['frag']} %) is CRITICAL\n" for pool in critical]
-                    )
-                    message += "\n".join(
-                        [f"- {pool['name']} ({pool['frag']} %) is WARNING\n" for pool in warnings]
-                    )
-                    self.check_message = message
-            else:
-                self.check_result = CheckState.OK
-                if name is not None:
-                    self.check_message = f"Fragmentation of ZFS pool '{name}' is OK"
-                else:
-                    self.check_message = "Fragmentation of all ZFS pools is OK"
+        for pool in pools:
+            metric = f"fragmentation_{pool['name']}"
+            warning = self.threshold_warning(metric)
+            critical = self.threshold_critical(metric)
+            self.add_perfdata(
+                metric if name is None else "fragmentation",
+                pool["frag"],
+                warning=warning,
+                critical=critical,
+            )
+
+            state = self.get_state(pool["frag"], warning, critical)
+            self.raise_result(state)
+            if state != CheckState.OK:
+                above.append((state, pool))
+
+        if name is not None:
+            self.check_message = f"Fragmentation of ZFS pool '{name}' is "
+            self.check_message += f"above thresholds: {above[0][1]['frag']} %" if above else "OK"
+        elif above:
+            above.sort(key=lambda entry: self._get_severity(entry[0]), reverse=True)
+            self.check_message = (
+                f"{len(above)} of {len(data)} ZFS pools are above fragmentation thresholds:\n"
+            )
+            self.check_message += "\n".join(
+                f"- {pool['name']} ({pool['frag']} %) is {state.name}" for state, pool in above
+            )
+        else:
+            self.check_message = "Fragmentation of all ZFS pools is OK"
 
     @check_mode("zfs-health", products=(PVE, PBS))
     def check_zfs_health(self) -> None:
@@ -1255,12 +1201,7 @@ class CheckPVE:
             ("running_tasks", running_count, running_warning, running_critical),
             ("failed_tasks", failed_count, failed_warning, failed_critical),
         ):
-            if critical is not None and critical.check(count):
-                self.check_result = CheckState.CRITICAL
-            elif warning is not None and warning.check(count):
-                if self.check_result != CheckState.CRITICAL:
-                    self.check_result = CheckState.WARNING
-
+            self.raise_result(self.get_state(count, warning, critical))
             self.add_perfdata(name, count, unit="", warning=warning, critical=critical)
 
         self._report_unreadable_tasks(unreadable)
@@ -1586,7 +1527,7 @@ class CheckPVE:
                 problems += 1
                 details += f" ({state.name})"
             lines.append((store["store"], details))
-            self.check_result = max(self.check_result, state, key=self._get_severity)
+            self.raise_result(state)
 
         if len(lines) == 1:
             self.check_message = "Datastore '{}': {}".format(*lines[0])
@@ -1655,10 +1596,8 @@ class CheckPVE:
                 get(f"{metric}_{name}", use_default=False) or get(metric, use_default=not lower)
                 for get in (self.threshold_warning, self.threshold_critical)
             )
-            if critical is not None and critical.check(value, lower) and not maintenance:
-                state = CheckState.CRITICAL
-            elif warning is not None and warning.check(value, lower):
-                state = max(state, CheckState.WARNING, key=self._get_severity)
+            metric_state = self.get_state(value, warning, None if maintenance else critical, lower)
+            state = max(state, metric_state, key=self._get_severity)
 
             self.add_perfdata(
                 metric if self.options.name else f"{metric}_{name}",
@@ -1698,10 +1637,9 @@ class CheckPVE:
                     name = f"{job['store']}, {job['id']}" if "id" in job else job["store"]
                     failed.append(f"- {job_type} ({name}): {state}")
                     # Interrupted, e.g. by a reboot
-                    if state != "unknown":
-                        self.check_result = CheckState.CRITICAL
-                    elif self.check_result == CheckState.OK:
-                        self.check_result = CheckState.WARNING
+                    self.raise_result(
+                        CheckState.WARNING if state == "unknown" else CheckState.CRITICAL
+                    )
 
         if not count:
             self.check_result = CheckState.UNKNOWN
@@ -1806,11 +1744,8 @@ class CheckPVE:
         finished = {name: age for name, age in ages.items() if name not in unfinished}
         outdated = []
         for name, age in sorted(ages.items(), key=lambda item: item[1], reverse=True):
-            if critical is not None and critical.check(age):
-                state = CheckState.CRITICAL
-            elif warning is not None and warning.check(age):
-                state = CheckState.WARNING
-            else:
+            state = self.get_state(age, warning, critical)
+            if state == CheckState.OK:
                 break
             if name in unfinished:
                 unfinished.remove(name)
@@ -1819,7 +1754,7 @@ class CheckPVE:
                 )
             else:
                 outdated.append(f"- {name}: {age / 86400:.1f} days ({state.name})")
-            self.check_result = max(self.check_result, state, key=self._get_severity)
+            self.raise_result(state)
 
         if outdated:
             self.check_message = f"{len(outdated)} of {len(ages)} last backups are too old:\n"
@@ -1844,7 +1779,7 @@ class CheckPVE:
             self.check_message += f"\nNo finished backup yet: {', '.join(unfinished)}"
 
         if unreadable:
-            self.check_result = max(self.check_result, CheckState.UNKNOWN, key=self._get_severity)
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not read: {', '.join(unreadable)}"
 
         if ages:
@@ -1940,8 +1875,7 @@ class CheckPVE:
 
     def _report_unreadable_tasks(self, nodes: List[str]) -> None:
         if nodes:
-            if self.check_result == CheckState.OK:
-                self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
 
     @check_mode("backup", needs_node=False)
@@ -1985,8 +1919,7 @@ class CheckPVE:
 
                 remaining_not_backed_up = sorted(list(set(guest_ids) - set(ignored_vmids)))
                 if len(remaining_not_backed_up) > 0:
-                    if self.check_result != CheckState.CRITICAL:
-                        self.check_result = CheckState.WARNING
+                    self.raise_result(CheckState.WARNING)
                     self.check_message += (
                         "\nThere are unignored guests not covered by any backup schedule: "
                         + ", ".join(map(str, remaining_not_backed_up))
@@ -2118,34 +2051,44 @@ class CheckPVE:
         **kwargs: Dict,
     ) -> None:
         """Check numeric value against threshold for given metric name."""
-        is_warning = False
-        is_critical = False
-
         if not isinstance(values, dict):
             values = {None: values}
 
+        self.check_result = CheckState.OK
         for metric, value in values.items():
-            value_warning = self.threshold_warning(metric)
-            if value_warning is not None:
-                is_warning = is_warning or value_warning.check(
-                    value, kwargs.get("lowerValue", False)
+            self.raise_result(
+                self.get_state(
+                    value,
+                    self.threshold_warning(metric),
+                    self.threshold_critical(metric),
+                    lower=kwargs.get("lowerValue", False),
                 )
+            )
 
-            value_critical = self.threshold_critical(metric)
-            if value_critical is not None:
-                is_critical = is_critical or value_critical.check(
-                    value, kwargs.get("lowerValue", False)
-                )
+        if self.check_result == CheckState.CRITICAL:
+            message = kwargs.get("messageCritical", message)
+        elif self.check_result == CheckState.WARNING:
+            message = kwargs.get("messageWarning", message)
+        self.check_message = message
 
-        if is_critical:
-            self.check_result = CheckState.CRITICAL
-            self.check_message = kwargs.get("messageCritical", message)
-        elif is_warning:
-            self.check_result = CheckState.WARNING
-            self.check_message = kwargs.get("messageWarning", message)
-        else:
-            self.check_result = CheckState.OK
-            self.check_message = message
+    @staticmethod
+    def get_state(
+        value: float,
+        warning: Optional[CheckThreshold],
+        critical: Optional[CheckThreshold],
+        lower: bool = False,
+    ) -> CheckState:
+        """Compare value with thresholds. Use lower=True if they are lower limits."""
+        if critical is not None and critical.check(value, lower):
+            return CheckState.CRITICAL
+        if warning is not None and warning.check(value, lower):
+            return CheckState.WARNING
+
+        return CheckState.OK
+
+    def raise_result(self, state: CheckState) -> None:
+        """Set the result, unless it already is a more severe one."""
+        self.check_result = max(self.check_result, state, key=self._get_severity)
 
     def scale_value(self, value: Union[int, float]) -> float:
         """Scale value according to unit."""
