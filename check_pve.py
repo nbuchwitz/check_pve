@@ -263,32 +263,49 @@ class CheckPVE:
     def check_api_value(self, url: StopIteration, message: str, **kwargs: Dict) -> None:
         """Perform simple threshold based check command."""
         result = self.request(url)
-        used = None
 
         if "key" in kwargs:
             result = result[kwargs.get("key")]
 
         if isinstance(result, (dict,)):
-            used_percent = self.get_value(result["used"], result["total"])
-            used = self.get_value(result["used"])
-            total = self.get_value(result["total"])
+            values = {
+                "usage": self.get_value(result["used"], result["total"]),
+                "used": self.get_value(result["used"]),
+            }
+            perfdata_args = {
+                "used": {"max": self.get_value(result["total"]), "unit": self.options.unit}
+            }
+        else:
+            values = {kwargs.get("perfkey", "usage"): round(float(result) * 100, 2)}
+            perfdata_args = {}
 
-            self.add_perfdata(kwargs.get("perfkey", "usage"), used_percent)
+        # Units differ, so unnamed thresholds only apply to the metric in the message
+        if self.options.values_mb and "used" in values:
+            primary = "used"
+            message += f" {values[primary]} {self.options.unit}"
+        else:
+            primary = next(iter(values))
+            message += f" {values[primary]} %"
+
+        is_warning = False
+        is_critical = False
+        for metric, value in values.items():
+            warning = self.threshold_warning(metric, use_default=metric == primary)
+            critical = self.threshold_critical(metric, use_default=metric == primary)
+            is_warning = is_warning or (warning is not None and warning.check(value))
+            is_critical = is_critical or (critical is not None and critical.check(value))
+
             self.add_perfdata(
-                kwargs.get("perfkey", "used"), used, max=total, unit=self.options.unit
+                metric, value, warning=warning, critical=critical, **perfdata_args.get(metric, {})
             )
-        else:
-            used_percent = round(float(result) * 100, 2)
-            self.add_perfdata(kwargs.get("perfkey", "usage"), used_percent)
 
-        if self.options.values_mb:
-            message += f" {used} {self.options.unit}"
-            value = used
+        self.check_message = message
+        if is_critical:
+            self.check_result = CheckState.CRITICAL
+        elif is_warning:
+            self.check_result = CheckState.WARNING
         else:
-            message += f" {used_percent} %"
-            value = used_percent
-
-        self.check_thresholds(value, message)
+            self.check_result = CheckState.OK
 
     def check_vm_status(self, idx: Union[str, int], **kwargs: str) -> None:
         """Check status of virtual machine by vmid or name."""
@@ -1361,17 +1378,19 @@ class CheckPVE:
 
         raise ValueError("wrong unit")
 
-    def threshold_warning(self, name: str) -> CheckThreshold:
+    def threshold_warning(
+        self, name: Optional[str], use_default: bool = True
+    ) -> Optional[CheckThreshold]:
         """Get warning threshold for metric name (empty if none)."""
-        return self.options.threshold_warning.get(
-            name, self.options.threshold_warning.get(None, None)
-        )
+        default = self.options.threshold_warning.get(None) if use_default else None
+        return self.options.threshold_warning.get(name, default)
 
-    def threshold_critical(self, name: str) -> CheckThreshold:
+    def threshold_critical(
+        self, name: Optional[str], use_default: bool = True
+    ) -> Optional[CheckThreshold]:
         """Get critical threshold for metric name (empty if none)."""
-        return self.options.threshold_critical.get(
-            name, self.options.threshold_critical.get(None, None)
-        )
+        default = self.options.threshold_critical.get(None) if use_default else None
+        return self.options.threshold_critical.get(name, default)
 
     def get_value(
         self, value: Union[int, float], total: Optional[Union[int, float]] = None

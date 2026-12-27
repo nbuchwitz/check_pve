@@ -10,6 +10,7 @@ import pytest
 
 from check_pve import main
 
+GIB = 2**30
 NOW = int(time.time())
 VM = {
     "type": "qemu",
@@ -23,6 +24,7 @@ VM = {
     "disk": 0,
     "maxdisk": 10,
 }
+HALF_USED_MEMORY = {"nodes/n1/status": {"memory": {"used": 4 * GIB, "total": 8 * GIB}}}
 
 
 def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
@@ -63,6 +65,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             1,
             "instead of 'n2'",
             id="vm on wrong node with usage below thresholds",
+        ),
+        pytest.param(
+            "-m memory -n n1 -w usage:40",
+            HALF_USED_MEMORY,
+            1,
+            "usage=50.0%;40.0;",
+            id="named threshold",
+        ),
+        pytest.param(
+            "-m memory -n n1 -w 80 -c 90",
+            HALF_USED_MEMORY,
+            0,
+            "used=4096.0MiB;;;",
+            id="percent threshold is not applied to used MiB",
         ),
         pytest.param(
             "-m storage -n n1 --name nfs",
