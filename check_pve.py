@@ -728,33 +728,20 @@ class CheckPVE:
         params = {"guest": self.options.vmid} if self.options.vmid else None
         data = self.api.get(f"nodes/{self.options.node}/replication", params=params)
 
-        failed_jobs = []  # format: [{guest: str, fail_count: int, error: str}]
-        performance_data = []
-
+        failed = []
         for job in data:
-            fail_count = job.get("fail_count", 0)
-            if fail_count > 0:
-                failed_jobs.append(
-                    {
-                        "guest": job["guest"],
-                        "fail_count": fail_count,
-                        "error": job.get("error", "unknown"),
-                    }
+            if job.get("fail_count", 0) > 0:
+                failed.append(
+                    f"GUEST: {job['guest']}, FAIL_COUNT: {job['fail_count']}, "
+                    f"ERROR: {job.get('error', 'unknown')}"
                 )
             elif "duration" in job:
-                # Jobs which never ran have no duration
-                performance_data.append({"id": job["id"], "duration": job["duration"]})
+                self.add_perfdata(f"duration_{job['id']}", job["duration"], unit="s")
 
-        if len(failed_jobs) > 0:
-            message = f"Failed replication jobs on {self.options.node}: "
-            for job in failed_jobs:
-                message = (
-                    message
-                    + "GUEST: {j[guest]}, FAIL_COUNT: {j[fail_count]}, ERROR: {j[error]} ; ".format(
-                        j=job
-                    )
-                )
-            self.check_message = message
+        if failed:
+            self.check_message = f"Failed replication jobs on {self.options.node}: " + "; ".join(
+                failed
+            )
             self.raise_result(CheckState.WARNING)
         elif not data:
             self.check_message = f"No replication jobs found on {self.options.node}"
@@ -763,10 +750,6 @@ class CheckPVE:
                 self.raise_result(CheckState.UNKNOWN)
         else:
             self.check_message = f"No failed replication jobs on {self.options.node}"
-
-        if len(performance_data) > 0:
-            for metric in performance_data:
-                self.add_perfdata("duration_" + metric["id"], metric["duration"], unit="s")
 
     @check_mode("services", products=(PVE, PBS))
     def check_services(self) -> None:
@@ -886,7 +869,7 @@ class CheckPVE:
             self.check_message = "No cluster configuration found"
         elif quorate:
             node_count = len(nodes)
-            nodes_online_count = len({k: v for k, v in nodes.items() if v})
+            nodes_online_count = sum(bool(online) for online in nodes.values())
 
             if node_count > nodes_online_count:
                 diff = node_count - nodes_online_count
@@ -1193,40 +1176,23 @@ class CheckPVE:
                     self._validate_node()
 
         # Running tasks have no status in cluster/tasks and "RUNNING" in the task history
-        running_tasks = [t for t in tasks if t.get("status", "RUNNING") == "RUNNING"]
-        completed_tasks = [t for t in tasks if t.get("status", "RUNNING") != "RUNNING"]
-        failed_tasks = [t for t in completed_tasks if self._is_task_failed(t["status"])]
+        task_types = Counter()
+        failed_count = 0
+        for task in tasks:
+            status = task.get("status", "RUNNING")
+            if status == "RUNNING":
+                task_types[task.get("type", "unknown")] += 1
+            elif self._is_task_failed(status):
+                failed_count += 1
 
-        # Count tasks by type
-        task_types = {}
-        for task in running_tasks:
-            task_type = task.get("type", "unknown")
-            task_types[task_type] = task_types.get(task_type, 0) + 1
-
-        running_count = len(running_tasks)
-        failed_count = len(failed_tasks)
-
-        # Build message
-        messages = []
-        if self.options.node:
-            messages.append(f"Node '{self.options.node}':")
-        else:
-            messages.append("Cluster:")
-
-        messages.append(f"{running_count} tasks running")
-
+        running_count = sum(task_types.values())
+        scope = f"Node '{self.options.node}'" if self.options.node else "Cluster"
+        self.check_message = f"{scope}: {running_count} tasks running"
         if task_types:
-            type_details = ", ".join(
-                [f"{count} {ttype}" for ttype, count in sorted(task_types.items())]
-            )
-            messages.append(f"({type_details})")
-
-        if failed_count > 0:
-            messages.append(f", {failed_count} tasks failed")
-
-        self.check_message = " ".join(messages)
-
-        # Add time window info if specified
+            details = ", ".join(f"{count} {kind}" for kind, count in sorted(task_types.items()))
+            self.check_message += f" ({details})"
+        if failed_count:
+            self.check_message += f", {failed_count} tasks failed"
         if delta is not None:
             self.check_message += f" within the last {delta}s"
 
@@ -1913,39 +1879,32 @@ class CheckPVE:
             self._list_failed_backups(failed)
         self._report_unreadable_tasks(unreadable)
 
-        if not self.options.ignore_no_backup:
+        if self.options.ignore_no_backup:
+            return
+
+        try:
+            guests = self.api.get("cluster/backup-info/not-backed-up")
+        except RequestError as e:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message += f"\nCould not check for guests without backup: {e.message}"
+            return
+
+        uncovered = {guest["vmid"] for guest in guests} - set(self.options.ignore_vmids)
+        if not uncovered:
+            return
+
+        for pool in self.options.ignore_pools:
             try:
-                not_backed_up = self.api.get("cluster/backup-info/not-backed-up")
+                uncovered.difference_update(self._get_pool_members(pool))
             except RequestError as e:
-                self.raise_result(CheckState.UNKNOWN)
-                self.check_message += f"\nCould not check for guests without backup: {e.message}"
-                return
+                self.check_message += f"\n{e.message}"
 
-            if len(not_backed_up) > 0:
-                guest_ids = []
-
-                for guest in not_backed_up:
-                    guest_ids.append(guest["vmid"])
-
-                ignored_vmids = []
-                for pool in self.options.ignore_pools:
-                    # ignore vms based on their membership of a certain pool
-                    try:
-                        ignored_vmids += self._get_pool_members(pool)
-                    except RequestError as e:
-                        self.check_message += f"\n{e.message}"
-
-                if self.options.ignore_vmids:
-                    # ignore vms based on their id
-                    ignored_vmids = ignored_vmids + self.options.ignore_vmids
-
-                remaining_not_backed_up = sorted(list(set(guest_ids) - set(ignored_vmids)))
-                if len(remaining_not_backed_up) > 0:
-                    self.raise_result(CheckState.WARNING)
-                    self.check_message += (
-                        "\nThere are unignored guests not covered by any backup schedule: "
-                        + ", ".join(map(str, remaining_not_backed_up))
-                    )
+        if uncovered:
+            self.raise_result(CheckState.WARNING)
+            self.check_message += (
+                "\nThere are unignored guests not covered by any backup schedule: "
+                + ", ".join(map(str, sorted(uncovered)))
+            )
 
     def _list_failed_backups(self, tasks: List[Dict]) -> None:
         """Add the reasons of failed backup tasks to the message, the latest first."""
