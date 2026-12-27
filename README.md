@@ -690,7 +690,9 @@ WARNING - 1 of 12 last backups are too old:
 - store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
 ```
 
-If a datastore times out, `backup-age` moves on to the next one and limits each remaining request to five seconds. After 45 seconds it skips any remaining requests and reports the results so far.
+Every `backup-age` scan stops issuing requests after 45 seconds, even if all requests succeed and Icinga allows more time. The check marks skipped locations with `time limit` and reports the results collected so far.
+
+If a datastore times out, the check moves on to the next one and limits each subsequent request to five seconds or the remaining scan time, whichever is shorter.
 
 PBS keeps backups of deleted guests. Exclude them with `--ignore-group vm/122`. PBS cannot report guests it has never backed up.
 
