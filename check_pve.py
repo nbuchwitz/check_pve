@@ -824,6 +824,11 @@ class CheckPVE:
             self.check_message = "Could not fetch network interface data from API"
             return
 
+        # The API omits bridges without permission
+        permission_hint = ""
+        if not any(iface.get("type") in ("bridge", "OVSBridge") for iface in data):
+            permission_hint = "\nNo bridges found. Check if the role has the 'SDN.Audit' permission"
+
         # Interfaces used by a bond are covered by the state of the bond
         bond_members = set()
         used_ports = set()
@@ -905,6 +910,7 @@ class CheckPVE:
             self.check_result = CheckState.UNKNOWN
             self.check_message = (
                 f"Network interface '{name}' not found on node '{self.options.node}'"
+                f"{permission_hint}"
             )
             return
 
@@ -941,6 +947,9 @@ class CheckPVE:
                 self.check_message = (
                     f"All network interfaces on node '{self.options.node}' are healthy"
                 )
+
+        if name is None:
+            self.check_message += permission_hint
 
     @staticmethod
     def _is_task_failed(status: str) -> bool:
