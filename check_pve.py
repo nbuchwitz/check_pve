@@ -966,77 +966,40 @@ class CheckPVE:
             for key in ("bridge_ports", "ovs_ports"):
                 used_ports.update((iface.get(key) or "").split())
 
-        interfaces_down = []
-        bonds_degraded = []
+        active = {iface.get("iface") for iface in data if iface.get("active")}
+        down = []
+        degraded = []
         found = name is None
-
         for iface in data:
             iface_name = iface.get("iface", "")
             iface_type = iface.get("type", "")
-
-            # Skip ignored interfaces
-            if iface_name in self.options.ignore_interfaces:
+            if iface_name in self.options.ignore_interfaces or name not in (None, iface_name):
                 continue
 
-            # Check if this is the interface we're looking for (if name specified)
-            if name is not None:
-                if iface_name == name:
-                    found = True
-                else:
-                    # Skip if we're looking for a specific interface and this isn't it
-                    continue
-
-            # Check if interface is active
-            is_active = iface.get("active", 0)
-
-            # Check bond status
+            found = True
             if iface_type in ("bond", "OVSBond"):
-                bond_mode = iface.get("bond_mode", "")
-                slaves = self._get_bond_members(iface)
-                bond_primary = iface.get("bond-primary", "")
-
-                # Count active slaves by checking if interfaces exist in data
-                active_slaves = []
-                for slave in slaves:
-                    slave_data = next((i for i in data if i.get("iface") == slave), None)
-                    if slave_data and slave_data.get("active", 0):
-                        active_slaves.append(slave)
-
-                # Bond is degraded if not all slaves are active
-                if len(active_slaves) < len(slaves) and len(slaves) > 0:
-                    bonds_degraded.append(
-                        {
-                            "name": iface_name,
-                            "mode": bond_mode,
-                            "expected": len(slaves),
-                            "active": len(active_slaves),
-                            "slaves": slaves,
-                            "active_slaves": active_slaves,
-                            "primary": bond_primary,
-                        }
-                    )
+                members = self._get_bond_members(iface)
+                active_members = [member for member in members if member in active]
+                if len(active_members) < len(members):
+                    degraded.append(self._describe_degraded_bond(iface, active_members))
 
                 # The API never reports an Open vSwitch bond as active
-                is_down = iface_type == "bond" and not is_active
-                if is_down or (slaves and not active_slaves):
-                    interfaces_down.append(
-                        {"name": iface_name, "type": iface_type, "reason": "Bond is down"}
-                    )
+                is_down = iface_type == "bond" and iface_name not in active
+                if is_down or (members and not active_members):
+                    down.append(iface_name)
 
-            # Check if bridge/vlan/regular interface is down
-            elif iface_type in ("bridge", "OVSBridge", "vlan", "eth", "unknown") and not is_active:
+            elif iface_type in ("bridge", "OVSBridge", "vlan", "eth", "unknown"):
                 is_unused = (
                     iface_type in ("eth", "unknown")
                     and not iface.get("autostart", 0)
                     and iface.get("method", "manual") == "manual"
                     and iface_name not in used_ports
                 )
-                if name is not None or not (iface_name in bond_members or is_unused):
-                    interfaces_down.append(
-                        {"name": iface_name, "type": iface_type, "reason": "Interface is down"}
-                    )
+                is_expected_down = name is None and (iface_name in bond_members or is_unused)
+                if iface_name not in active and not is_expected_down:
+                    down.append(iface_name)
 
-        if name and not found:
+        if not found:
             self.check_result = CheckState.UNKNOWN
             self.check_message = (
                 f"Network interface '{name}' not found on node '{self.options.node}'"
@@ -1044,31 +1007,11 @@ class CheckPVE:
             )
             return
 
-        # Determine check result
-        if bonds_degraded or interfaces_down:
-            if interfaces_down:
-                self.check_result = CheckState.CRITICAL
-            else:
-                self.check_result = CheckState.WARNING
-
-            messages = []
-            if bonds_degraded:
-                for bond in bonds_degraded:
-                    msg = (
-                        f"Bond '{bond['name']}' degraded: {bond['active']}/{bond['expected']} "
-                        f"members active (mode: {bond['mode']})"
-                    )
-                    # Add primary member info for active-backup mode
-                    if bond.get("primary"):
-                        primary_active = bond["primary"] in bond["active_slaves"]
-                        primary_status = "active" if primary_active else "inactive"
-                        msg += f", primary: {bond['primary']} ({primary_status})"
-                    messages.append(msg)
-            if interfaces_down:
-                for iface in interfaces_down:
-                    messages.append(f"Interface '{iface['name']}' is down")
-
-            self.check_message = "\n".join(messages)
+        if degraded or down:
+            self.check_result = CheckState.CRITICAL if down else CheckState.WARNING
+            self.check_message = "\n".join(
+                degraded + [f"Interface '{iface}' is down" for iface in down]
+            )
         else:
             self.check_result = CheckState.OK
             if name:
@@ -1080,6 +1023,19 @@ class CheckPVE:
 
         if name is None:
             self.check_message += self._get_bridge_hint(data)
+
+    def _describe_degraded_bond(self, bond: Dict, active_members: List[str]) -> str:
+        members = self._get_bond_members(bond)
+        message = (
+            f"Bond '{bond['iface']}' degraded: {len(active_members)}/{len(members)} "
+            f"members active (mode: {bond.get('bond_mode', '')})"
+        )
+        primary = bond.get("bond-primary")
+        if primary:
+            status = "active" if primary in active_members else "inactive"
+            message += f", primary: {primary} ({status})"
+
+        return message
 
     @staticmethod
     def _is_task_failed(status: str) -> bool:
