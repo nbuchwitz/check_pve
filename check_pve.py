@@ -605,6 +605,9 @@ class CheckPVE:
         else:
             self.check_message = "System up to date"
 
+        if self.options.threshold_warning or self.options.threshold_critical:
+            self.check_thresholds({"updates": count}, self.check_message)
+
     def check_cluster_status(self) -> None:
         """Check if cluster is operational."""
         url = self.get_url("cluster/status")

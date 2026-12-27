@@ -209,6 +209,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "0 tasks running",
             id="empty task list",
         ),
+        pytest.param(
+            "-m updates -n n1 -w 1 -c 3",
+            {"nodes/n1/apt/update": [{}] * 4},
+            2,
+            "4 pending updates",
+            id="critical number of updates",
+        ),
+        pytest.param(
+            "-m updates -n n1 -w 5 -c 10",
+            {"nodes/n1/apt/update": [{}] * 4},
+            0,
+            "4 pending updates",
+            id="updates below thresholds",
+        ),
     ],
 )
 def test_exit_code_and_output(
