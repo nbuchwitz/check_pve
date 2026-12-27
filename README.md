@@ -12,6 +12,39 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 [![Python 3.14 CI support](https://img.shields.io/badge/Python-3.14-blue?logo=python)](https://github.com/nbuchwitz/check_pve/actions/workflows/test.yml)
 [![Python 3.15 CI support](https://img.shields.io/badge/Python-3.15-blue?logo=python)](https://github.com/nbuchwitz/check_pve/actions/workflows/test.yml)
 
+## Check modes
+
+| Mode | Checks | VE | Backup Server |
+|------|--------|:--:|:-------------:|
+| `backup` | Failed backups, on Proxmox VE also guests without backup schedule | ✓ | ✓ |
+| `backup-age` | Age of the last backup of each guest and host |  | ✓ |
+| `ceph-health` | Health of the Ceph cluster | ✓ |  |
+| `certificate` | Expiry of the node certificates | ✓ |  |
+| `cluster` | Quorum and offline nodes | ✓ |  |
+| `cpu` | CPU usage | ✓ | ✓ |
+| `datastore` | Availability and usage of datastores |  | ✓ |
+| `disk-health` | SMART health and SSD lifetime | ✓ | ✓ |
+| `io-wait` | IO wait | ✓ | ✓ |
+| `jobs` | Garbage collection, prune, verify and sync jobs |  | ✓ |
+| `memory` | Memory usage | ✓ | ✓ |
+| `network-status` | Interfaces, bonds and bridges | ✓ |  |
+| `qdevice` | Connection to the QDevice | ✓ |  |
+| `replication` | Storage replication jobs | ✓ |  |
+| `services` | State of the services | ✓ | ✓ |
+| `snapshot-age` | Age of snapshots | ✓ |  |
+| `storage` | Availability and usage of a storage | ✓ |  |
+| `subscription` | Status and expiry of the subscription | ✓ | ✓ |
+| `swap` | Swap usage | ✓ | ✓ |
+| `task-queue` | Running and failed tasks | ✓ |  |
+| `updates` | Pending updates | ✓ | ✓ |
+| `version` | Minimum version | ✓ | ✓ |
+| `vm` | Status and usage of a VM or container | ✓ |  |
+| `vm-status` | Status of a VM or container | ✓ |  |
+| `zfs-fragmentation` | Fragmentation of ZFS pools | ✓ | ✓ |
+| `zfs-health` | Health of ZFS pools | ✓ | ✓ |
+
+Proxmox VE is the default. Add `--product pbs` for a Proxmox Backup Server.
+
 ## Setup
 
 ### Requirements
@@ -166,6 +199,8 @@ WARNING  SDN.Audit or SDN.Use on /sdn/zones/localnetwork is missing
 ...
 ```
 
+For a Proxmox Backup Server, add `--product pbs`.
+
 The output contains hints for errors and the commands to add missing privileges. The exit code is 1 if anything failed. Missing optional privileges are only a warning.
 
 Privileges which are only granted for single guests or storages are not taken into account.
@@ -190,70 +225,9 @@ The service sets are split into two parts - one for cluster wide checks (e.g., `
 
 For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`.
 
-### Proxmox Backup Server
-
-Add `--product pbs` to check a Proxmox Backup Server:
-
-```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m memory
-OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
-```
-
-These modes are available: `backup`, `backup-age`, `cpu`, `datastore`, `disk-health`, `io-wait`, `jobs`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
-
-The default port is 8007 and `--node` is not needed. `--product pbs --help` lists all options.
-
-**Check datastores**
-
-Check availability and usage of datastores:
-```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7
-WARNING - 1 of 2 datastores have problems:
-- store1: 53.74 % used
-- store2: 71.2 % used, estimated to be full in 21 days (WARNING)|usage_store1=53.74%;80.0;90.0;0; usage_store2=71.2%;80.0;90.0;0; days_left_store2=21;30.0:;7.0:;0;
-```
-
-`days_left` is based on the usage of the last month and missing if the usage does not grow. Set limits per datastore with `-w usage_store1:90`.
-
-For S3 datastores, only the usage of the local cache is shown and the limits do not apply.
-
-A datastore in maintenance mode is a WARNING, one which is not mounted is CRITICAL. Exclude removable datastores with `--ignore-datastore <NAME>`.
-
-**Check jobs**
-
-Check the last run of all garbage collection, prune, verify and sync jobs:
-```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m jobs
-CRITICAL - The last run of 1 of 4 jobs failed:
-- Verify (store1, v-1cd58ab4-526e): verification failed - please check the log for details|failed_jobs=1;;;0;4
-```
-
-The alert remains until the job succeeds. Interrupted jobs with the state `unknown` are only a WARNING.
-
-**Check backup tasks**
-
-Check for failed backups within the last 24 hours, or another time frame in seconds with `-c`:
-```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
-OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
-```
-
-Backups which were never started are only noticed by `backup-age`.
-
-**Check backup age**
-
-Check the last backup of each guest and host in all namespaces (thresholds are specified in seconds):
-```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup-age -w 172800 -c 604800
-WARNING - 1 of 12 last backups are too old:
-- store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
-```
-
-Backups of deleted guests remain on the server. Exclude them with `--ignore-group vm/122`. Guests which were never backed up are not known to the Backup Server.
-
-The modes `datastore`, `jobs`, `backup` and `backup-age` check all datastores. Use `--name` or `--ignore-datastore` to select them.
-
 ### CLI Usage
+
+#### Proxmox VE
 
 ```
 usage: check_pve.py [-h] [--version] [--product {pve,pbs}] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER]
@@ -321,8 +295,17 @@ Check Options:
                         Unit which is used for performance data and other values
 ```
 
+#### Proxmox Backup Server
+
+Add `--product pbs` to each call. The default port is 8007 and `--node` is not needed. All options are listed by:
+
+```
+./check_pve.py --product pbs --help
+```
+
 ## Check examples
 
+### Proxmox VE
 
 **Check cluster health**
 ```
@@ -616,6 +599,65 @@ With custom thresholds (default: warning=30 days, critical=7 days):
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate -w 60 -c 14
 WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 days|days_left=45;60.0:;14.0:
 ```
+
+### Proxmox Backup Server
+
+The modes which support both products work as shown above, but with `--product pbs` and without `--node`:
+
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m memory
+OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
+```
+
+**Check datastores**
+
+Check availability and usage of datastores:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7
+WARNING - 1 of 2 datastores have problems:
+- store1: 53.74 % used
+- store2: 71.2 % used, estimated to be full in 21 days (WARNING)|usage_store1=53.74%;80.0;90.0;0; usage_store2=71.2%;80.0;90.0;0; days_left_store2=21;30.0:;7.0:;0;
+```
+
+`days_left` is based on the usage of the last month and missing if the usage does not grow. Set limits per datastore with `-w usage_store1:90`.
+
+For S3 datastores, only the usage of the local cache is shown and the limits do not apply.
+
+A datastore in maintenance mode is a WARNING, one which is not mounted is CRITICAL. Exclude removable datastores with `--ignore-datastore <NAME>`.
+
+**Check jobs**
+
+Check the last run of all garbage collection, prune, verify and sync jobs:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m jobs
+CRITICAL - The last run of 1 of 4 jobs failed:
+- Verify (store1, v-1cd58ab4-526e): verification failed - please check the log for details|failed_jobs=1;;;0;4
+```
+
+The alert remains until the job succeeds. Interrupted jobs with the state `unknown` are only a WARNING.
+
+**Check backup tasks**
+
+Check for failed backups within the last 24 hours, or another time frame in seconds with `-c`:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
+OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
+```
+
+Backups which were never started are only noticed by `backup-age`.
+
+**Check backup age**
+
+Check the last backup of each guest and host in all namespaces (thresholds are specified in seconds):
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup-age -w 172800 -c 604800
+WARNING - 1 of 12 last backups are too old:
+- store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
+```
+
+Backups of deleted guests remain on the server. Exclude them with `--ignore-group vm/122`. Guests which were never backed up are not known to the Backup Server.
+
+The modes `datastore`, `jobs`, `backup` and `backup-age` check all datastores. Use `--name` or `--ignore-datastore` to select them.
 
 ## FAQ
 
