@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -248,6 +248,89 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             2,
             "is CRITICAL\nCould not read snapshots of: 101 (no response",
             id="old snapshot and timeout",
+        ),
+        pytest.param(
+            "-m certificate",
+            {
+                "cluster/resources": [
+                    {"type": "node", "node": "n1", "status": "online"},
+                    {"type": "node", "node": "n2", "status": "online"},
+                ],
+                "nodes/n1/certificates/info": [{"filename": "pve-ssl.pem", "notafter": NOW - 999}],
+                "nodes/n2/certificates/info": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "expired: n1/pve-ssl.pem\nCould not fetch certificate of node(s): n2",
+            id="expired certificate and timeout",
+        ),
+        pytest.param(
+            "-m backup --ignore-no-backup",
+            {
+                "cluster/resources": [
+                    {"type": "node", "node": "n1", "status": "online"},
+                    {"type": "node", "node": "n2", "status": "online"},
+                ],
+                "nodes/n1/tasks": [
+                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
+                ],
+                "nodes/n2/tasks": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "Could not fetch tasks of node(s): n2",
+            id="failed backup and timeout",
+        ),
+        pytest.param(
+            "-m backup -n n1",
+            {
+                "cluster/resources": [
+                    {"type": "node", "node": "n1", "status": "online"},
+                    {"type": "node", "node": "n2", "status": "online"},
+                ],
+                "nodes/n1/tasks": [
+                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
+                ],
+                "cluster/backup-info/not-backed-up": 500,
+            },
+            2,
+            "Could not check for guests without backup",
+            id="failed backup and unreadable backup schedule",
+        ),
+        pytest.param(
+            "-m backup -n n1 --ignore-pools test",
+            {
+                "cluster/resources": [{"type": "node", "node": "n1", "status": "online"}],
+                "nodes/n1/tasks": [
+                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
+                ],
+                "cluster/backup-info/not-backed-up": [{"vmid": 100}],
+                "pools": [],
+                "pools/test": 500,
+            },
+            2,
+            "Unable to fetch members of pool 'test'",
+            id="failed backup and unknown pool",
+        ),
+        pytest.param(
+            "--product pbs -m jobs",
+            {
+                "admin/gc": [{"store": "ds1", "last-run-state": "error"}],
+                "admin/prune": 500,
+                "admin/verify": [],
+                "admin/sync": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "Could not read: Prune, Sync (no response",
+            id="failed job and unreadable jobs",
+        ),
+        pytest.param(
+            "-m network-status -n n1",
+            {
+                "nodes/n1/network": [{"iface": "eno1", "type": "eth", "autostart": 1}],
+                "access/permissions": 500,
+            },
+            2,
+            "Interface 'eno1' is down",
+            id="interface down and unreadable permissions",
         ),
         pytest.param(
             "-m snapshot-age -c 10",
@@ -1310,12 +1393,17 @@ def test_login(args: str, url: str, headers: Dict[str, str], cookies: Dict[str, 
     assert get.call_args.kwargs["cookies"] == cookies
 
 
-def test_check_setup_without_node_data(capsys: pytest.CaptureFixture) -> None:
+@pytest.mark.parametrize(
+    "nodes, message", [(None, "API returned no data"), ([], "No nodes found in cluster")]
+)
+def test_check_setup_without_nodes(
+    nodes: Optional[List], message: str, capsys: pytest.CaptureFixture
+) -> None:
     """Check that the setup is not OK if the nodes can not be read."""
-    api = {"version": {"version": "9.1"}, "cluster/resources": None}
+    api = {"version": {"version": "9.1"}, "cluster/resources": nodes}
     code, output = run("--check-setup", api, capsys)
 
-    assert "FAILED   Could not fetch cluster resources" in output
+    assert f"FAILED   {message}" in output
     assert code == 1
 
 

@@ -1,22 +1,23 @@
-from unittest.mock import MagicMock, patch
+from argparse import Namespace
+
 import pytest
-from check_pve import CheckPVE, CheckState
+
+from check_pve import CheckPVE, ProxmoxAPI, parse_args
 
 
 @pytest.fixture
-def pve_instance() -> CheckPVE:
-    """Fixture to create a CheckPVE instance without triggering the constructor."""
-    with patch.object(CheckPVE, "__init__", lambda x: None):
-        instance = CheckPVE()
-        instance.options = MagicMock()
-        instance.perfdata = []
-        instance.check_result = CheckState.UNKNOWN
-        instance.check_message = ""
-        instance.output = MagicMock()
+def options() -> Namespace:
+    """Options with a mode which needs no other arguments."""
+    return parse_args(["-e", "mock-endpoint", "-u", "user@pve", "-t", "id=secret", "-m", "cluster"])
 
-        # Private attributes created in the real constructor
-        instance._CheckPVE__headers = {}
-        instance._CheckPVE__cookies = {}
-        instance.options.api_insecure = False
 
-        return instance
+@pytest.fixture
+def api(options: Namespace) -> ProxmoxAPI:
+    """Client for the API, without login."""
+    return ProxmoxAPI(options)
+
+
+@pytest.fixture
+def pve_instance(options: Namespace, api: ProxmoxAPI) -> CheckPVE:
+    """Check command, set options to select another mode."""
+    return CheckPVE(options, api)

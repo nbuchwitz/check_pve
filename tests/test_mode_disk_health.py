@@ -3,13 +3,13 @@ from unittest.mock import patch
 
 import pytest
 
-from check_pve import CheckPVE, CheckState
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 @pytest.fixture
 def disk_check(pve_instance: CheckPVE) -> CheckPVE:
     """Configure a disk-health check with the normal initial check state."""
-    pve_instance.options = pve_instance.parse_args(
+    pve_instance.options = parse_args(
         ["-e", "endpoint", "-u", "user", "-p", "password", "-m", "disk-health", "-n", "pve"]
     )
     pve_instance.check_result = CheckState.OK
@@ -36,13 +36,13 @@ def test_ignore_disks(
     disk_check: CheckPVE, ignored: List[str], excluded: bool, health: str, expected: CheckState
 ) -> None:
     """Exclusions suppress both health warnings and wearout metrics."""
-    disk_check.options = disk_check.parse_args(
+    disk_check.options = parse_args(
         ["-e", "endpoint", "-u", "user", "-p", "password", "-m", "disk-health", "-n", "pve"]
         + [arg for value in ignored for arg in ("--ignore-disk", value)]
     )
     disk = {"devpath": "/dev/sdb", "serial": "AbC123", "health": health, "wearout": 90}
 
-    with patch.object(CheckPVE, "request", return_value=[disk]):
+    with patch.object(ProxmoxAPI, "get", return_value=[disk]):
         disk_check.check_disks()
 
     if excluded:
@@ -73,7 +73,7 @@ def test_missing_serial(
     disk_check.options.ignore_disks = [""]
     disk = {"devpath": "/dev/sdb", "health": health, "wearout": "N/A", **serial_fields}
 
-    with patch.object(CheckPVE, "request", return_value=[disk]):
+    with patch.object(ProxmoxAPI, "get", return_value=[disk]):
         disk_check.check_disks()
 
     assert disk_check.check_result == expected
@@ -89,7 +89,7 @@ def test_exclusion_keeps_other_disks_checked(disk_check: CheckPVE) -> None:
         {"devpath": "/dev/sdb", "serial": "OTHER", "health": "FAILED", "wearout": 80},
     ]
 
-    with patch.object(CheckPVE, "request", return_value=disks):
+    with patch.object(ProxmoxAPI, "get", return_value=disks):
         disk_check.check_disks()
 
     assert disk_check.check_result == CheckState.CRITICAL
@@ -123,10 +123,10 @@ THRESHOLD_ARGS = "-e endpoint -u user -p password -m disk-health -n pve".split()
 def test_wearout_thresholds(
     disk_check: CheckPVE, args: List[str], wearout: Union[int, str], expected: CheckState
 ) -> None:
-    disk_check.options = disk_check.parse_args(THRESHOLD_ARGS + args)
+    disk_check.options = parse_args(THRESHOLD_ARGS + args)
     disk = {"devpath": "/dev/sdb", "serial": "ABC123", "health": "PASSED", "wearout": wearout}
 
-    with patch.object(CheckPVE, "request", return_value=[disk]):
+    with patch.object(ProxmoxAPI, "get", return_value=[disk]):
         disk_check.check_disks()
 
     assert disk_check.check_result == expected
@@ -142,13 +142,13 @@ def test_wearout_thresholds(
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("health", ["PASSED", "FAILED", "UNKNOWN"])
 def test_wearout_critical_is_kept(disk_check: CheckPVE, health: str, reverse: bool) -> None:
-    disk_check.options = disk_check.parse_args(THRESHOLD_ARGS + ["-w", "50", "-c", "30"])
+    disk_check.options = parse_args(THRESHOLD_ARGS + ["-w", "50", "-c", "30"])
     disks = [
         {"devpath": "/dev/sda", "serial": "A", "health": "PASSED", "wearout": 10},
         {"devpath": "/dev/sdb", "serial": "B", "health": health, "wearout": 40},
     ]
 
-    with patch.object(CheckPVE, "request", return_value=disks[::-1] if reverse else disks):
+    with patch.object(ProxmoxAPI, "get", return_value=disks[::-1] if reverse else disks):
         disk_check.check_disks()
 
     assert disk_check.check_result == CheckState.CRITICAL
@@ -158,10 +158,10 @@ def test_wearout_critical_is_kept(disk_check: CheckPVE, health: str, reverse: bo
 
 def test_wearout_perfdata_range(disk_check: CheckPVE) -> None:
     """Without the colon, graphs treat the limits as upper limits."""
-    disk_check.options = disk_check.parse_args(THRESHOLD_ARGS + ["-w", "50", "-c", "30"])
+    disk_check.options = parse_args(THRESHOLD_ARGS + ["-w", "50", "-c", "30"])
     disk = {"devpath": "/dev/sdb", "serial": "ABC123", "health": "PASSED", "wearout": 90}
 
-    with patch.object(CheckPVE, "request", return_value=[disk]):
+    with patch.object(ProxmoxAPI, "get", return_value=[disk]):
         disk_check.check_disks()
 
     assert disk_check.perfdata == ["wearout_sdb=90%;50.0:;30.0:;0;"]
@@ -169,4 +169,4 @@ def test_wearout_perfdata_range(disk_check: CheckPVE) -> None:
 
 def test_wearout_critical_must_be_lower(disk_check: CheckPVE) -> None:
     with pytest.raises(SystemExit):
-        disk_check.parse_args(THRESHOLD_ARGS + ["-w", "30", "-c", "50"])
+        parse_args(THRESHOLD_ARGS + ["-w", "30", "-c", "50"])

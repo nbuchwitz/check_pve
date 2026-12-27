@@ -4,25 +4,23 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     cli_args = "-e endpoint -u user -p password -m network-status -n node1"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
     assert args.mode == "network-status"
     assert args.node == "node1"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " --name bond0"))
+    args = parse_args(shlex.split(cli_args + " --name bond0"))
     assert args.mode == "network-status" and args.name == "bond0"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " --ignore-interface vmbr1"))
+    args = parse_args(shlex.split(cli_args + " --ignore-interface vmbr1"))
     assert args.mode == "network-status" and args.ignore_interfaces == ["vmbr1"]
 
-    args = pve_instance.parse_args(
-        shlex.split(cli_args + " --ignore-interface vmbr1 --ignore-interface bond1")
-    )
+    args = parse_args(shlex.split(cli_args + " --ignore-interface vmbr1 --ignore-interface bond1"))
     assert args.mode == "network-status" and args.ignore_interfaces == ["vmbr1", "bond1"]
 
 
@@ -175,7 +173,7 @@ def has_privilege() -> None:
         "interface not found",
     ],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_network_status(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -195,7 +193,7 @@ def test_check_network_status(
     assert pve_instance.check_result == expected_state
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_network_status_with_ignore(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -225,7 +223,7 @@ def test_check_network_status_with_ignore(
     assert pve_instance.check_result == CheckState.OK
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_network_status_bond_with_primary(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -255,7 +253,7 @@ def test_check_network_status_bond_with_primary(
     assert pve_instance.check_result == CheckState.WARNING
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_network_status_bond_primary_active(
     mock_request: MagicMock,
     pve_instance: CheckPVE,

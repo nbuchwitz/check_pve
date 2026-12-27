@@ -13,11 +13,6 @@ def run_check_test(
 ) -> None:
     """Test given check function with mock reponse."""
     mock_request.return_value = mock_response
-    pve_instance.options = MagicMock()
-    pve_instance.options.api_endpoint = "mock-endpoint"
-    pve_instance.options.api_port = 8006
-    pve_instance.options.api_user = "mock-user"
-    pve_instance.options.api_password = "mock-password"
 
     # Dynamically call the check function
     getattr(pve_instance, check_function)()

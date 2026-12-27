@@ -4,19 +4,19 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState, CheckThreshold
+from check_pve import CheckPVE, CheckState, CheckThreshold, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     cli_args = "-e endpoint -u user -p password -m task-queue"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
     assert args.mode == "task-queue"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " -n node1"))
+    args = parse_args(shlex.split(cli_args + " -n node1"))
     assert args.mode == "task-queue" and args.node == "node1"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " -w running:5 -c running:10"))
+    args = parse_args(shlex.split(cli_args + " -w running:5 -c running:10"))
     assert args.mode == "task-queue"
 
 
@@ -80,7 +80,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     ],
     ids=["no tasks", "running tasks", "failed tasks", "specific node", "multiple task types"],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_task_queue(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -101,7 +101,7 @@ def test_check_task_queue(
     assert pve_instance.check_result == expected_state
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_task_queue_with_thresholds(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
