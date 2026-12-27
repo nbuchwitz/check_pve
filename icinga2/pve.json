@@ -10,6 +10,11 @@
                     "description": "Expected status of the VM",
                     "value": "$pve_expected_vm_status$"
                 },
+                "--ignore-datastore": {
+                    "description": "Ignore datastores of the Proxmox Backup Server in check",
+                    "repeat_key": true,
+                    "value": "$pve_ignore_datastores$"
+                },
                 "--ignore-disk": {
                     "description": "Ignore disks in check. Can be either a sdX device name or a disk serial number.",
                     "repeat_key": true,
@@ -244,6 +249,11 @@
                 },
                 {
                     "datafield_id": 26,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 27,
                     "is_required": "n",
                     "var_filter": null
                 }
@@ -546,6 +556,23 @@
             "vars": {
                 "pve_mode": "qdevice"
             }
+        },
+        "tpl-service-pve-datastore": {
+            "check_command": "pve",
+            "customVariables": [],
+            "fields": [],
+            "imports": [
+                "Base Service"
+            ],
+            "object_name": "tpl-service-pve-datastore",
+            "object_type": "template",
+            "use_agent": false,
+            "uuid": "3e834880-f5fd-4272-b957-23ba2d7b205b",
+            "vars": {
+                "pve_critical": "usage:90,days_left:7",
+                "pve_mode": "datastore",
+                "pve_warning": "usage:80,days_left:30"
+            }
         }
     },
     "ServiceSet": {
@@ -784,6 +811,22 @@
                     "object_name": "pbs-cpu",
                     "object_type": "object",
                     "uuid": "da42f30e-3802-410d-859b-16894b298c61",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-datastore"
+                    ],
+                    "object_name": "pbs-datastore",
+                    "object_type": "object",
+                    "uuid": "c64f7871-899b-41da-ab68-83159190e6fc",
                     "vars": {
                         "pve_host": "$host.address$",
                         "pve_product": "pbs",
@@ -1220,6 +1263,16 @@
             "caption": "PVE: Password File",
             "description": "File which contains the API user password",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "27": {
+            "uuid": "acdd2e9a-44f7-4d4b-9061-396ce91cb1ce",
+            "varname": "pve_ignore_datastores",
+            "caption": "PVE: Ignore Datastores",
+            "description": "Ignore datastores of the Proxmox Backup Server in check",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
             "format": null,
             "settings": {},
             "category": null

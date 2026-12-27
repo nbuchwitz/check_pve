@@ -192,9 +192,25 @@ Add `--product pbs` to check a Proxmox Backup Server:
 OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 ```
 
-These modes are available: `cpu`, `disk-health`, `io-wait`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
+These modes are available: `cpu`, `datastore`, `disk-health`, `io-wait`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
 
 The default port is 8007 and `--node` is not needed. `--product pbs --help` lists all options.
+
+**Check datastores**
+
+Check availability and usage of datastores:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7
+WARNING - 1 of 2 datastores have problems:
+- store1: 53.74 % used
+- store2: 71.2 % used, estimated to be full in 21 days (WARNING)|usage_store1=53.74%;80.0;90.0;0; usage_store2=71.2%;80.0;90.0;0; days_left_store2=21;30.0:;7.0:;0;
+```
+
+`days_left` is based on the usage of the last month and missing if the usage does not grow. Set limits per datastore with `-w usage_store1:90`.
+
+For S3 datastores, only the usage of the local cache is shown and the limits do not apply.
+
+A datastore in maintenance mode is a WARNING, one which is not mounted is CRITICAL. Exclude removable datastores with `--ignore-datastore <NAME>`.
 
 ### CLI Usage
 
