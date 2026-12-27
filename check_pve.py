@@ -116,7 +116,7 @@ class CheckThreshold:
             thresholds[None] = CheckThreshold(float(arg))
         except ValueError:
             for t in arg.split(","):
-                m = re.match("([a-z_0-9]+):([0-9.]+)", t)
+                m = re.fullmatch(r"([\w.-]+):([0-9.]+)", t.strip())
 
                 if m:
                     thresholds[m.group(1)] = CheckThreshold(float(m.group(2)))

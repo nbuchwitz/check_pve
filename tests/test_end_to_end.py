@@ -244,6 +244,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "Critical value must be greater",
             id="critical threshold below warning",
         ),
+        pytest.param(
+            "-m zfs-fragmentation -n n1 -c fragmentation_VM-Data:50",
+            {"nodes/n1/disks/zfs": [{"name": "VM-Data", "frag": 70}]},
+            2,
+            "1 of 1 ZFS pools",
+            id="threshold for name with uppercase and hyphen",
+        ),
+        pytest.param(
+            "-m vm --name web -c cpu:10:20",
+            {},
+            3,
+            "Invalid threshold format",
+            id="threshold with trailing garbage",
+        ),
     ],
 )
 def test_exit_code_and_output(
