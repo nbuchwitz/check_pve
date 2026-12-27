@@ -138,6 +138,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "Unexpected error",
             id="unexpected api data is not a warning",
         ),
+        pytest.param(
+            "-m backup --ignore-no-backup",
+            {"cluster/tasks": [{"type": "vzdump", "node": "n1", "status": "WARNINGS: 1"}]},
+            0,
+            "1 backup tasks successful, 0 backup tasks failed",
+            id="backup finished with warnings",
+        ),
     ],
 )
 def test_exit_code_and_output(

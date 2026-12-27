@@ -890,6 +890,11 @@ class CheckPVE:
                     f"All network interfaces on node '{self.options.node}' are healthy"
                 )
 
+    @staticmethod
+    def _is_task_failed(status: str) -> bool:
+        # Tasks finished with warnings have the status "WARNINGS: <count>"
+        return status != "OK" and not status.startswith("WARNINGS")
+
     def check_task_queue(self) -> None:
         """Check cluster task queue for running and failed tasks."""
         url = self.get_url("cluster/tasks")
@@ -913,7 +918,7 @@ class CheckPVE:
         # Separate tasks by status
         running_tasks = [t for t in tasks if "status" not in t]
         completed_tasks = [t for t in tasks if "status" in t]
-        failed_tasks = [t for t in completed_tasks if t.get("status") != "OK"]
+        failed_tasks = [t for t in completed_tasks if self._is_task_failed(t["status"])]
 
         # Count tasks by type
         task_types = {}
@@ -1191,7 +1196,7 @@ class CheckPVE:
 
         # absent status = job still running
         tasks = [t for t in tasks if "status" in t]
-        failed = len([t for t in tasks if t["status"] != "OK"])
+        failed = len([t for t in tasks if self._is_task_failed(t["status"])])
         success = len(tasks) - failed
         self.check_message = f"{success} backup tasks successful, {failed} backup tasks failed"
 
