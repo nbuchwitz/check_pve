@@ -217,6 +217,9 @@ class CheckPVE:
                 CheckState.UNKNOWN, "Could not connect to PVE API: Certificate validation failed"
             )
             return None
+        except requests.exceptions.ProxyError:
+            self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Proxy connection failed")
+            return None
         except requests.exceptions.ConnectionError as e:
             # Older Python / requests combinations may wrap SSL certificate
             # validation failures in ConnectionError instead of SSLError; inspect
@@ -229,13 +232,15 @@ class CheckPVE:
                 )
             elif (
                 "name or service not known" in msg
-                or "failed to establish a new connection" in msg
+                or "name resolution" in msg
                 or "failed to resolve" in msg
                 or "gaierror" in msg
             ):
                 self.output(
                     CheckState.UNKNOWN, "Could not connect to PVE API: Failed to resolve hostname"
                 )
+            elif "connection refused" in msg:
+                self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Connection refused")
             else:
                 # Fallback to showing the underlying exception message for clarity
                 self.output(CheckState.UNKNOWN, f"Could not connect to PVE API: {str(e)}")

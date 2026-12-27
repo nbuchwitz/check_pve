@@ -51,6 +51,20 @@ def test_connectionerror_with_dns_msg_is_reported_as_resolve_issue(pve_instance)
     )
 
 
+def test_refused_connection_is_not_reported_as_resolve_issue(pve_instance):
+    with patch(
+        "check_pve.requests.get",
+        side_effect=requests.exceptions.ConnectionError(
+            "Failed to establish a new connection: [Errno 111] Connection refused"
+        ),
+    ):
+        pve_instance.request("https://mock-endpoint")
+
+    pve_instance.output.assert_called_with(
+        CheckState.UNKNOWN, "Could not connect to PVE API: Connection refused"
+    )
+
+
 def test_connectionerror_with_other_msg_falls_back_to_message(pve_instance):
     pve_instance.options.api_endpoint = "mock-endpoint"
     pve_instance.options.api_port = 8006

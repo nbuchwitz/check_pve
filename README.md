@@ -493,7 +493,11 @@ OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;50.0; memory=40.33%;50.0;80.0
 
 ### Could not connect to PVE API: Failed to resolve hostname
 
-Verify that your DNS server can resolve the Proxmox hostname. If DNS is working, check for proxy environment variables (HTTP_PROXY, HTTPS_PROXY), which may block connections to port 8006.
+Verify that your DNS server can resolve the Proxmox hostname.
+
+### Could not connect to PVE API: Proxy connection failed
+
+Check HTTP_PROXY and HTTPS_PROXY. The proxy may block connections to port 8006.
 
 ## Contributors
 
