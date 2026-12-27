@@ -167,7 +167,8 @@ API Options:
 Check Options:
   -m, --mode {cluster,version,cpu,memory,swap,storage,io_wait,io-wait,updates,services,subscription,vm,vm_status,vm-status,replication,disk-health,ceph-health,zfs-health,zfs-fragmentation,backup,snapshot-age,network-status,task-queue,certificate}
                         Mode to use.
-  -n, --node NODE       Node to check (necessary for all modes except cluster, version and backup)
+  -n, --node NODE       Node to check (optional for cluster, version, vm, vm-status, ceph-health, backup,
+                        snapshot-age, task-queue and certificate)
   --name NAME           Name of storage, vm, or container
   --vmid VMID           ID of virtual machine or container
   --expected-vm-status {running,stopped,paused}
