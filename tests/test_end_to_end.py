@@ -367,6 +367,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "0 backup tasks failed",
             id="guest in ignored nested pool",
         ),
+        pytest.param(
+            "-m network-status -n n1",
+            {"nodes/n1/network": [{"iface": "eno1", "type": "eth", "active": 1}]},
+            0,
+            "SDN.Audit",
+            id="no permission for bridges",
+        ),
     ],
 )
 def test_exit_code_and_output(
