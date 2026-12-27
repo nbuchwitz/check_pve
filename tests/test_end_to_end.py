@@ -459,6 +459,13 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "'bond0' is down",
             id="inactive bond with active members",
         ),
+        pytest.param(
+            "-m replication -n n1",
+            {"nodes/n1/replication": [], "access/permissions": {"/vms": {}}},
+            3,
+            "'VM.Audit' permission",
+            id="replication without permission",
+        ),
     ],
 )
 def test_exit_code_and_output(

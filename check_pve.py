@@ -598,9 +598,10 @@ class CheckPVE:
             self.check_result = CheckState.WARNING
         elif not data:
             self.check_message = f"No replication jobs found on {self.options.node}"
+            self.check_result = CheckState.OK
             if not self._has_privilege("/vms", "VM.Audit"):
                 self.check_message += " (requires the 'VM.Audit' permission)"
-            self.check_result = CheckState.OK
+                self.check_result = CheckState.UNKNOWN
         else:
             self.check_message = f"No failed replication jobs on {self.options.node}"
             self.check_result = CheckState.OK
