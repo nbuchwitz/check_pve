@@ -1216,7 +1216,7 @@ class CheckPVE:
 
         return members
 
-    def check_vzdump_backup(self, name: Optional[str] = None) -> None:
+    def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
         tasks_url = self.get_url("cluster/tasks")
         tasks = self.request(tasks_url)
@@ -1499,68 +1499,38 @@ class CheckPVE:
         """Execute the real check command."""
         self.check_result = CheckState.OK
 
-        if self.options.mode == "cluster":
-            self.check_cluster_status()
-        elif self.options.mode == "version":
-            self.check_version()
-        elif self.options.mode == "memory":
-            self.check_memory()
-        elif self.options.mode == "swap":
-            self.check_swap()
-        elif self.options.mode in ("io_wait", "io-wait"):
-            self.check_io_wait()
-        elif self.options.mode == "disk-health":
-            self.check_disks()
-        elif self.options.mode == "cpu":
-            self.check_cpu()
-        elif self.options.mode == "services":
-            self.check_services()
-        elif self.options.mode == "updates":
-            self.check_updates()
-        elif self.options.mode == "subscription":
-            self.check_subscription()
-        elif self.options.mode == "storage":
-            self.check_storage(self.options.name)
-        elif self.options.mode in ["vm", "vm_status", "vm-status"]:
-            only_status = self.options.mode in ["vm_status", "vm-status"]
+        options = self.options
+        guest = options.name or options.vmid
+        expected_state = options.expected_vm_status or "running"
 
-            if self.options.name:
-                idx = self.options.name
-            else:
-                idx = self.options.vmid
-
-            if self.options.expected_vm_status:
-                self.check_vm_status(
-                    idx, expected_state=self.options.expected_vm_status, only_status=only_status
-                )
-            else:
-                self.check_vm_status(idx, only_status=only_status)
-        elif self.options.mode == "replication":
-            self.check_replication()
-        elif self.options.mode == "ceph-health":
-            self.check_ceph_health()
-        elif self.options.mode == "zfs-health":
-            self.check_zfs_health(self.options.name)
-        elif self.options.mode == "zfs-fragmentation":
-            self.check_zfs_fragmentation(self.options.name)
-        elif self.options.mode == "backup":
-            self.check_vzdump_backup(self.options.name)
-        elif self.options.mode == "snapshot-age":
-            if self.options.name:
-                idx = self.options.name
-            else:
-                idx = self.options.vmid
-
-            self.check_snapshot_age(idx)
-        elif self.options.mode == "network-status":
-            self.check_network_status(self.options.name)
-        elif self.options.mode == "task-queue":
-            self.check_task_queue()
-        elif self.options.mode == "certificate":
-            self.check_certificate()
-        else:
-            message = f"Check mode '{self.options.mode}' not known"
-            self.output(CheckState.UNKNOWN, message)
+        modes = {
+            "cluster": self.check_cluster_status,
+            "version": self.check_version,
+            "cpu": self.check_cpu,
+            "memory": self.check_memory,
+            "swap": self.check_swap,
+            "storage": lambda: self.check_storage(options.name),
+            "io-wait": self.check_io_wait,
+            "updates": self.check_updates,
+            "services": self.check_services,
+            "subscription": self.check_subscription,
+            "vm": lambda: self.check_vm_status(guest, expected_state=expected_state),
+            "vm-status": lambda: self.check_vm_status(
+                guest, expected_state=expected_state, only_status=True
+            ),
+            "replication": self.check_replication,
+            "disk-health": self.check_disks,
+            "ceph-health": self.check_ceph_health,
+            "zfs-health": lambda: self.check_zfs_health(options.name),
+            "zfs-fragmentation": lambda: self.check_zfs_fragmentation(options.name),
+            "backup": self.check_vzdump_backup,
+            "snapshot-age": lambda: self.check_snapshot_age(guest),
+            "network-status": lambda: self.check_network_status(options.name),
+            "task-queue": self.check_task_queue,
+            "certificate": self.check_certificate,
+        }
+        # io_wait and vm_status are old spellings
+        modes[options.mode.replace("_", "-")]()
 
         self.check_output()
 
