@@ -1879,3 +1879,26 @@ def test_invalid_options(args: str, message: str, capsys: pytest.CaptureFixture)
     code, output = run(args, {}, capsys)
     assert code == 3
     assert message in output
+
+
+def test_mixed_replication_jobs(capsys: pytest.CaptureFixture) -> None:
+    jobs = [
+        {"id": "100-0", "duration": 12},
+        {"id": "101-0", "guest": 101, "fail_count": 1, "error": "offline"},
+        {"id": "102-0"},
+    ]
+    code, output = run("-m replication -n n1", {"nodes/n1/replication": jobs}, capsys)
+    assert code == 1
+    assert "GUEST: 101, FAIL_COUNT: 1, ERROR: offline|duration_100-0=12s" in output
+
+
+def test_backup_exclusions(capsys: pytest.CaptureFixture) -> None:
+    api = {
+        "cluster/resources": NODES,
+        "nodes/n1/tasks": [],
+        "cluster/backup-info/not-backed-up": [{"vmid": i} for i in (104, 101, 102, 103)],
+        "pools": [{"members": [{"vmid": 102}]}],
+    }
+    code, output = run("-m backup --ignore-vmid 101 --ignore-pools lab", api, capsys)
+    assert code == 1
+    assert output.rstrip().endswith("backup schedule: 103, 104")
