@@ -29,7 +29,7 @@ import os
 import re
 import sys
 from collections import Counter
-from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple, Union
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple, Union
 
 try:
     import argparse
@@ -73,9 +73,13 @@ class CheckState(Enum):
         return ("OK", "UNKNOWN", "WARNING", "CRITICAL").index(self.name)
 
 
-def exit_with_state(state: CheckState, message: str) -> None:
-    """Print message and exit with the code of the state."""
-    print(f"{state.name} - {message}")
+def exit_with_state(state: CheckState, message: str, perfdata: Iterable[str] = ()) -> None:
+    """Print message and performance data and exit with the code of the state."""
+    # A pipe separates the performance data, but texts from the API can also contain one
+    output = f"{state.name} - {message.replace('|', '/')}"
+    if perfdata:
+        output += f"|{' '.join(perfdata)}"
+    print(output)
     sys.exit(state.value)
 
 
@@ -422,8 +426,7 @@ class CheckPVE:
                 sys.exit(1)
             exit_with_state(CheckState.UNKNOWN, e.message)
 
-        perfdata = f"|{' '.join(self.perfdata)}" if self.perfdata else ""
-        exit_with_state(self.check_result, self.check_message + perfdata)
+        exit_with_state(self.check_result, self.check_message, self.perfdata)
 
     def _check_node_status(self, key: str, message: str, metric: str = "usage") -> None:
         """Check a value from the status of the node."""

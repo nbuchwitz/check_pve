@@ -216,6 +216,22 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="empty name",
         ),
         pytest.param(
+            "--product pbs -m backup",
+            {
+                "nodes/localhost/tasks": [
+                    {
+                        "worker_type": "backup",
+                        "worker_id": "ds1:vm/1",
+                        "starttime": NOW,
+                        "status": "command 'a | b --threads=1' failed",
+                    }
+                ]
+            },
+            2,
+            "- ds1:vm/1: command 'a / b --threads=1' failed",
+            id="pipe in message",
+        ),
+        pytest.param(
             "--product pbs -m jobs --name ds1 --ignore-datastore ds1",
             {},
             3,
