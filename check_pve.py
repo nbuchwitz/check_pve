@@ -1900,6 +1900,14 @@ def threshold_type(arg: str) -> Dict[Optional[str], float]:
     return thresholds
 
 
+def name_type(value: str) -> str:
+    """Reject an empty name, e.g. from an unset variable of the monitoring system."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+
+    return value
+
+
 def vm_status_type(value: str) -> List[str]:
     """Get the list of statuses from the comma separated option value."""
     statuses = [status.strip().lower() for status in value.split(",")]
@@ -2133,6 +2141,7 @@ def parse_args(
     check_opts.add_argument(
         "--name",
         dest="name",
+        type=name_type,
         help=(
             "Name of datastore or ZFS pool"
             if product is PBS
