@@ -215,10 +215,17 @@ class CheckMode(NamedTuple):
     needs_guest: bool
     lower_limits: bool
     lower_metrics: Tuple[str, ...]
+    metrics: Tuple[str, ...]
 
     def is_lower_limit(self, metric: Optional[str]) -> bool:
         """Check if thresholds of the metric are lower limits."""
         return self.lower_limits or (metric or "").startswith(self.lower_metrics)
+
+    def is_known_metric(self, name: str) -> bool:
+        """Check if the mode has a metric with this name."""
+        return any(
+            re.fullmatch(re.sub("<.+?>", ".+", metric), name) is not None for metric in self.metrics
+        )
 
 
 # All spellings of the check modes for each product
@@ -234,16 +241,18 @@ def check_mode(
     needs_guest: bool = False,
     lower_limits: bool = False,
     lower_metrics: Tuple[str, ...] = (),
+    metrics: Tuple[str, ...] = (),
 ) -> Callable:
     """Make a method available as check mode. Aliases are old spellings of the name.
 
     Thresholds are lower limits for all metrics with lower_limits, or only for those starting
-    with one of lower_metrics.
+    with one of lower_metrics. The metrics are the names which can be used for thresholds, with
+    variable parts in angle brackets.
     """
 
     def register(check: Callable) -> Callable:
         mode = CheckMode(
-            name, check, needs_node, needs_name, needs_guest, lower_limits, lower_metrics
+            name, check, needs_node, needs_name, needs_guest, lower_limits, lower_metrics, metrics
         )
         for product in products:
             CHECK_MODES[product].update({spelling: mode for spelling in (name, *aliases)})
@@ -458,7 +467,7 @@ class CheckPVE:
                 metric, value, warning=warning, critical=critical, **perfdata_args.get(metric, {})
             )
 
-    @check_mode("vm", needs_node=False, needs_guest=True)
+    @check_mode("vm", needs_node=False, needs_guest=True, metrics=("cpu", "memory", "disk"))
     def check_vm(self) -> None:
         """Check status and resource usage of virtual machine by vmid or name."""
         self._check_guest()
@@ -548,7 +557,7 @@ class CheckPVE:
             self.check_message = f"VM or LXC '{idx}' not found"
             self.check_result = CheckState.WARNING
 
-    @check_mode("disk-health", products=(PVE, PBS), lower_limits=True)
+    @check_mode("disk-health", products=(PVE, PBS), lower_limits=True, metrics=("wearout_<disk>",))
     def check_disks(self) -> None:
         """Check disk health on specific Proxmox VE node.
 
@@ -772,7 +781,7 @@ class CheckPVE:
                 f"{self.product.short} API returned unexpected status '{data['status']}'"
             )
 
-    @check_mode("updates", products=(PVE, PBS))
+    @check_mode("updates", products=(PVE, PBS), metrics=("updates",))
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
@@ -847,7 +856,7 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message = f"QDevice is not connected to {host} (state: {state})"
 
-    @check_mode("zfs-fragmentation", products=(PVE, PBS))
+    @check_mode("zfs-fragmentation", products=(PVE, PBS), metrics=("fragmentation_<pool>",))
     def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
         name = self.options.name
@@ -1137,7 +1146,11 @@ class CheckPVE:
         # Tasks finished with warnings have the status "WARNINGS: <count>"
         return status != "OK" and not status.startswith("WARNINGS")
 
-    @check_mode("task-queue", needs_node=False)
+    @check_mode(
+        "task-queue",
+        needs_node=False,
+        metrics=("running", "running_tasks", "failed_tasks", "delta"),
+    )
     def check_task_queue(self) -> None:
         """Check cluster task queue for running and failed tasks."""
         delta = self.threshold_critical("delta", use_default=False)
@@ -1337,7 +1350,7 @@ class CheckPVE:
                 lower=True,
             )
 
-    @check_mode("storage", needs_name=True)
+    @check_mode("storage", needs_name=True, metrics=("usage", "used"))
     def check_storage(self) -> None:
         """Check if storage exists and return usage."""
         name = self.options.name
@@ -1490,7 +1503,12 @@ class CheckPVE:
         print("If the role is not assigned to / yet:")
         print(f"  pveum acl modify / --roles <role> {assignee}")
 
-    @check_mode("datastore", products=(PBS,), lower_metrics=("days_left",))
+    @check_mode(
+        "datastore",
+        products=(PBS,),
+        lower_metrics=("days_left",),
+        metrics=("usage", "usage_<datastore>", "days_left", "days_left_<datastore>"),
+    )
     def check_datastore(self) -> None:
         """Check availability and usage of datastores."""
         name = self.options.name
@@ -1645,7 +1663,7 @@ class CheckPVE:
             self.check_message = f"No failed jobs, {count} checked"
         self.add_perfdata("failed_jobs", len(failed), unit="", max=count)
 
-    @check_mode("backup", products=(PBS,))
+    @check_mode("backup", products=(PBS,), metrics=("delta",))
     def check_pbs_backup(self) -> None:
         """Check for failed backup tasks."""
         delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
@@ -1683,7 +1701,7 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message += "\n" + "\n".join(failed)
 
-    @check_mode("backup-age", products=(PBS,))
+    @check_mode("backup-age", products=(PBS,), metrics=("age",))
     def check_backup_age(self) -> None:
         """Check age of the last backup of each guest or host."""
         now = datetime.now().timestamp()
@@ -1868,7 +1886,7 @@ class CheckPVE:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
 
-    @check_mode("backup", needs_node=False)
+    @check_mode("backup", needs_node=False, metrics=("delta",))
     @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
@@ -1915,7 +1933,7 @@ class CheckPVE:
                         + ", ".join(map(str, remaining_not_backed_up))
                     )
 
-    @check_mode("snapshot-age", needs_node=False)
+    @check_mode("snapshot-age", needs_node=False, metrics=("snapshot_age_<guest>_<snapshot>",))
     def check_snapshot_age(self) -> None:
         """Check age of snapshots."""
         idx = self.options.name or self.options.vmid
@@ -2007,22 +2025,22 @@ class CheckPVE:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not read snapshots of: {', '.join(unreadable)}"
 
-    @check_mode("memory", products=(PVE, PBS))
+    @check_mode("memory", products=(PVE, PBS), metrics=("usage", "used"))
     def check_memory(self) -> None:
         """Check memory usage of Proxmox VE node."""
         self._check_node_status("memory", "Memory usage is")
 
-    @check_mode("swap", products=(PVE, PBS))
+    @check_mode("swap", products=(PVE, PBS), metrics=("usage", "used"))
     def check_swap(self) -> None:
         """Check swap usage of Proxmox VE node."""
         self._check_node_status("swap", "Swap usage is")
 
-    @check_mode("cpu", products=(PVE, PBS))
+    @check_mode("cpu", products=(PVE, PBS), metrics=("usage",))
     def check_cpu(self) -> None:
         """Check cpu usage of Proxmox VE node."""
         self._check_node_status("cpu", "CPU usage is")
 
-    @check_mode("io-wait", "io_wait", products=(PVE, PBS))
+    @check_mode("io-wait", "io_wait", products=(PVE, PBS), metrics=("wait",))
     def check_io_wait(self) -> None:
         """Check io wait of Proxmox VE node."""
         self._check_node_status("wait", "IO wait is", metric="wait")
@@ -2399,6 +2417,15 @@ class CheckPVE:
 
         if mode.needs_name and not options.name:
             p.error(f"--mode {options.mode} requires storage name (--name)")
+
+        for name in {**options.threshold_warning, **options.threshold_critical}:
+            if name is not None and not mode.is_known_metric(name):
+                p.error(
+                    f"--mode {options.mode} has no threshold '{name}' "
+                    f"(available: {', '.join(mode.metrics) or 'none'})"
+                )
+        if "delta" in options.threshold_warning:
+            p.error("The time frame (delta) can only be set with --critical")
 
         for lower, comparator, expected in (
             (False, lambda w, c: w <= c, "greater"),
