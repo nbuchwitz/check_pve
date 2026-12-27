@@ -81,7 +81,7 @@ class CheckState(Enum):
 
 def exit_with_state(state: CheckState, message: str, perfdata: Iterable[str] = ()) -> None:
     """Print message and performance data and exit with the code of the state."""
-    # A pipe separates the performance data, but texts from the API can also contain one
+    # Reserve "|" for performance data.
     output = f"{state.name} - {message.replace('|', '/')}"
     if perfdata:
         output += f"|{' '.join(perfdata)}"
@@ -125,7 +125,6 @@ class Metric(NamedTuple):
     lower: bool = False
     # Metric whose thresholds apply if this one has none
     fallback: Optional[str] = None
-    # Ignore thresholds without a name
     named_only: bool = False
     default_warning: Optional[float] = None
     default_critical: Optional[float] = None
@@ -142,7 +141,7 @@ class Metric(NamedTuple):
         return not self.named_only and self.scaled in (None, values_mb)
 
 
-# Their units differ, so thresholds without a name only apply to one of them
+# Use percentages by default and scaled units with -M.
 USAGE_METRICS = (Metric("usage", scaled=False), Metric("used", scaled=True))
 
 
@@ -377,7 +376,6 @@ class CheckMode(NamedTuple):
         return Thresholds(warning, critical, metric.lower)
 
 
-# All spellings of the check modes for each product
 CHECK_MODES: Dict[Product, Dict[str, CheckMode]] = {PVE: {}, PBS: {}}
 
 
@@ -538,7 +536,7 @@ class CheckPVE:
                     state, reason = self._check_expected_status(guest, unreachable)
                     details += reason
                 except RequestError as e:
-                    # More timeouts could exceed the time limit of the monitoring system
+                    # Avoid another timeout for each guest.
                     if isinstance(e, NoResponseError):
                         unreachable.update(guest["node"] for guest in guests)
                     elif 595 <= e.rc <= 599:
@@ -611,7 +609,7 @@ class CheckPVE:
 
         vm = guests[0]
         status = vm["status"]
-        # The name is missing if there is no status data, e.g. on an offline node
+        # Offline nodes may omit guest names.
         name = vm.get("name", self.options.name or self.options.vmid)
         guest = f"{'LXC' if vm['type'] == 'lxc' else 'VM'} '{name}' is {status}"
 
@@ -671,7 +669,7 @@ class CheckPVE:
         return {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
 
     def _validate_node(self) -> None:
-        """Distinguish an empty result from a missing node."""
+        """Check that the requested node exists."""
         node = self.options.node
         if node and node not in self._get_nodes():
             raise RequestError(f"Node '{node}' not found")
@@ -697,7 +695,7 @@ class CheckPVE:
                 continue
 
             description = f"- {disk['devpath']} with serial '{serial}'"
-            # The Backup Server uses "status" with lowercase values
+            # PBS uses lowercase "status" values.
             health = disk.get("health") or disk.get("status", "unknown").upper()
             if health in ("UNKNOWN", "SMART Disabled"):
                 self.raise_result(CheckState.WARNING)
@@ -778,7 +776,7 @@ class CheckPVE:
     @staticmethod
     def _is_service_failed(service: Dict[str, str]) -> bool:
         if "active-state" not in service:
-            # The Backup Server only provides the systemd sub state
+            # PBS only reports the systemd substate.
             return service["state"] not in ("running", "exited", "success", "reload") and (
                 service["state"] == "failed"
                 or service.get("unit-state") in ("enabled", "enabled-runtime")
@@ -878,7 +876,6 @@ class CheckPVE:
                 self.raise_result(CheckState.WARNING)
                 self.check_message = f"Cluster '{cluster}' is healthy, but {diff} node(s) offline"
             else:
-                # Healthy cluster
                 self.check_message = f"Cluster '{cluster}' is healthy"
 
             self.add_perfdata("nodes_total", node_count, unit="")
@@ -991,7 +988,7 @@ class CheckPVE:
     def _get_zfs_details(self, pools: List[str]) -> Dict[str, Dict[str, str]]:
         """Get the texts about errors and the status of all pools which can be read."""
         details = {}
-        # The details of a suspended pool may not be available
+        # Suspended pools may not respond.
         deadline = datetime.now().timestamp() + 20
         for name in pools:
             if datetime.now().timestamp() > deadline:
@@ -1068,7 +1065,7 @@ class CheckPVE:
             self.check_message = "Could not fetch network interface data from API"
             return
 
-        # Interfaces used by a bond are covered by the state of the bond
+        # Check bond members via the bond.
         bond_members = set()
         used_ports = set()
         for iface in data:
@@ -1177,7 +1174,7 @@ class CheckPVE:
                 if not tasks:
                     self._validate_node()
 
-        # Running tasks have no status in cluster/tasks and "RUNNING" in the task history
+        # cluster/tasks omits the status of running tasks.
         task_types = Counter()
         failed_count = 0
         for task in tasks:
@@ -1198,7 +1195,6 @@ class CheckPVE:
         if delta is not None:
             self.check_message += f" within the last {delta}s"
 
-        # "running" is the short form of "running_tasks"
         running = self.get_thresholds("running")
         failed = self.get_thresholds("failed_tasks")
         if failed.warning is None and failed.critical is None:
@@ -1552,7 +1548,7 @@ class CheckPVE:
                 return CheckState.UNKNOWN, "no usage data, 'Datastore.Audit' privilege is missing"
             return state, ", ".join(details) or "available"
 
-        # Same calculation as in the web interface, without space reserved for root
+        # Exclude reserved space, as the web UI does.
         usage = self.percentage(store["used"], store["used"] + store["avail"])
         if store.get("backend-type") == "s3":
             # Usage and estimate only refer to the local cache
@@ -1724,10 +1720,10 @@ class CheckPVE:
                     name = f"{group['backup-type']}/{group['backup-id']}"
                     if name in self.options.ignore_groups:
                         continue
-                    # The only snapshot of a group can be unfinished.
+                    # The first snapshot may still be in progress.
                     if "index.json.blob" not in group["files"]:
                         unfinished.append(prefix + name)
-                    # 0 if the group has no snapshots.
+                    # Empty groups report last-backup as 0.
                     if group["last-backup"]:
                         ages[prefix + name] = max(0, int(now - group["last-backup"]))
 
@@ -1787,7 +1783,6 @@ class CheckPVE:
         """Check version of the product."""
         data = self.api.get("version")
 
-        # Handle empty or malformed responses gracefully
         if not data or "version" not in data or not data.get("version"):
             self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"Unable to determine {self.product.short} version"
@@ -1931,7 +1926,7 @@ class CheckPVE:
                         f"nodes/{task['node']}/tasks/{task['upid']}/log",
                         # The default limit is 50
                         params={"limit": 1000000},
-                        # Do not delay the result for too long, as the reasons are informational
+                        # The log is optional. Limit the wait.
                         timeout=5,
                     )
                 except NoResponseError:
@@ -1945,7 +1940,7 @@ class CheckPVE:
                 for line in log
                 if (match := re.match(r"ERROR: Backup of VM (\d+) failed - (.*)", line["t"]))
             ]
-            # The job itself can fail in addition to its backups, e.g. because of a hook script
+            # A hook can fail independently of individual backups.
             if not errors or task["status"] != "job errors":
                 errors.append((task.get("id") if not errors else None, task["status"]))
 
@@ -1991,7 +1986,7 @@ class CheckPVE:
                 unreadable.append(f"{vm_id} (no response, remaining guests skipped)")
                 break
             except RequestError as e:
-                # 595 to 599 if the API can not reach the node of the guest
+                # PVE returns 595 to 599 for unreachable nodes.
                 if e.rc >= 595:
                     unreachable_nodes.add(node)
                     unreadable.append(f"all guests on node '{node}'")
@@ -2004,7 +1999,6 @@ class CheckPVE:
                 if name == "current":
                     continue
 
-                # Optional in the API
                 if snapshot.get("snaptime") is None:
                     unreadable.append(f"{vm_id} (no time for '{name}')")
                     continue
@@ -2094,7 +2088,7 @@ class CheckPVE:
 
     @staticmethod
     def percentage(used: float, total: float) -> float:
-        """Calculate usage, including nodes with no swap configured."""
+        """Calculate usage as a percentage. Disabled swap counts as 0%."""
         used, total = float(used), float(total)
         if not total:
             if used:
