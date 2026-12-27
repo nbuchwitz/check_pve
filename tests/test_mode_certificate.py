@@ -5,7 +5,7 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState, CheckThreshold, ProxmoxAPI, parse_args
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
@@ -219,9 +219,10 @@ def test_check_certificate(
 
     mock_request.side_effect = request_side_effect
 
+    pve_instance.options.mode = "certificate"
     pve_instance.options.node = node_filter
-    pve_instance.options.threshold_warning = {None: CheckThreshold(warning_days)}
-    pve_instance.options.threshold_critical = {None: CheckThreshold(critical_days)}
+    pve_instance.options.threshold_warning = {None: warning_days}
+    pve_instance.options.threshold_critical = {None: critical_days}
     pve_instance.check_certificate()
 
     assert expected_message_part in pve_instance.check_message
@@ -252,6 +253,7 @@ def test_check_certificate_default_thresholds(
 
     mock_request.side_effect = request_side_effect
 
+    pve_instance.options.mode = "certificate"
     pve_instance.options.node = None
     pve_instance.options.threshold_warning = {}
     pve_instance.options.threshold_critical = {}
@@ -271,6 +273,7 @@ def test_check_certificate_node_not_found(
 
     mock_request.return_value = cluster_resources
 
+    pve_instance.options.mode = "certificate"
     pve_instance.options.node = "node2"
     pve_instance.options.threshold_warning = {}
     pve_instance.options.threshold_critical = {}
@@ -288,6 +291,7 @@ def test_check_certificate_empty_response(
     """Test check_certificate with empty API response."""
     mock_request.return_value = []
 
+    pve_instance.options.mode = "certificate"
     pve_instance.options.node = None
     pve_instance.options.threshold_warning = {}
     pve_instance.options.threshold_critical = {}
