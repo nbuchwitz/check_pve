@@ -450,6 +450,8 @@ You can also filter by VM/Container ID:
 
 **Check network interface status**
 
+This only checks if an interface is enabled. The API does not provide the link state, so a pulled cable or a failed LACP negotiation is not detected.
+
 Check all network interfaces on a node:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m network-status -n node1
