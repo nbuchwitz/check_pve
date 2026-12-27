@@ -223,6 +223,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "4 pending updates",
             id="updates below thresholds",
         ),
+        pytest.param(
+            "-m vm-status --name web",
+            {"cluster/resources": [VM]},
+            0,
+            "'web' is running",
+            id="vm-status without node",
+        ),
     ],
 )
 def test_exit_code_and_output(

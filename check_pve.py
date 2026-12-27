@@ -1635,7 +1635,8 @@ class CheckPVE:
             "-n",
             "--node",
             dest="node",
-            help="Node to check (necessary for all modes except cluster, version and backup)",
+            help="Node to check (optional for cluster, version, vm, vm-status, ceph-health, "
+            "backup, snapshot-age, task-queue and certificate)",
         )
 
         check_opts.add_argument("--name", dest="name", help="Name of storage, vm, or container")
@@ -1788,6 +1789,7 @@ class CheckPVE:
             "cluster",
             "vm",
             "vm_status",
+            "vm-status",
             "version",
             "ceph-health",
             "backup",
