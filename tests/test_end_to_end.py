@@ -145,6 +145,16 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "1 backup tasks successful, 0 backup tasks failed",
             id="backup finished with warnings",
         ),
+        pytest.param(
+            "-m backup",
+            {
+                "cluster/tasks": [{"type": "vzdump", "node": "n1", "status": "job errors"}],
+                "cluster/backup-info/not-backed-up": [{"vmid": 100}],
+            },
+            2,
+            "not covered by any backup schedule: 100",
+            id="failed backup and guest without backup",
+        ),
     ],
 )
 def test_exit_code_and_output(
