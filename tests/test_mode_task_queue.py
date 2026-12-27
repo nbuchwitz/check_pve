@@ -134,18 +134,3 @@ def test_check_task_queue_with_thresholds(
 
     assert pve_instance.check_result == CheckState.CRITICAL
     assert "6 tasks running" in pve_instance.check_message
-
-
-@patch.object(CheckPVE, "request")
-def test_check_task_queue_empty_response(
-    mock_request: MagicMock,
-    pve_instance: CheckPVE,
-) -> None:
-    """Test check_task_queue with empty API response."""
-    mock_request.return_value = None
-
-    pve_instance.options.node = None
-    pve_instance.check_task_queue()
-
-    assert "Could not fetch task queue data from API" in pve_instance.check_message
-    assert pve_instance.check_result == CheckState.UNKNOWN

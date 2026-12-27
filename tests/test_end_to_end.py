@@ -155,6 +155,60 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "not covered by any backup schedule: 100",
             id="failed backup and guest without backup",
         ),
+        pytest.param(
+            "-m task-queue -w 1 -c 2",
+            {
+                "cluster/tasks": [
+                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60}
+                ]
+                * 3
+            },
+            2,
+            "failed_tasks=3;1.0;2.0;",
+            id="unnamed critical threshold is no time window",
+        ),
+        pytest.param(
+            "-m task-queue -w failed_tasks:5 -c failed_tasks:10",
+            {
+                "cluster/tasks": [
+                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60}
+                ]
+                * 3
+            },
+            0,
+            "3 tasks failed",
+            id="failed tasks below thresholds",
+        ),
+        pytest.param(
+            "-m task-queue -c running:2",
+            {
+                "cluster/tasks": [
+                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60}
+                ]
+                + [{"type": "x", "node": "n1", "starttime": NOW - 60}] * 3
+            },
+            2,
+            "3 tasks running",
+            id="failed task does not hide too many running tasks",
+        ),
+        pytest.param(
+            "-m task-queue -c delta:30",
+            {
+                "cluster/tasks": [
+                    {"type": "x", "node": "n1", "status": "error", "starttime": NOW - 60}
+                ]
+            },
+            0,
+            "within the last 30.0s",
+            id="failed task outside of time window",
+        ),
+        pytest.param(
+            "-m task-queue",
+            {"cluster/tasks": []},
+            0,
+            "0 tasks running",
+            id="empty task list",
+        ),
     ],
 )
 def test_exit_code_and_output(
