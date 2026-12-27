@@ -116,6 +116,8 @@ class Metric(NamedTuple):
     fallback: Optional[str] = None
     # Ignore thresholds without a name
     named_only: bool = False
+    default_warning: Optional[float] = None
+    default_critical: Optional[float] = None
     # Use thresholds without a name only with (True) or without (False) -M
     scaled: Optional[bool] = None
 
@@ -356,8 +358,11 @@ class CheckMode(NamedTuple):
             names.append(None)
 
         warning, critical = (
-            next((limits[key] for key in names if key in limits), None)
-            for limits in (options.threshold_warning, options.threshold_critical)
+            next((limits[key] for key in names if key in limits), default)
+            for limits, default in (
+                (options.threshold_warning, metric.default_warning),
+                (options.threshold_critical, metric.default_critical),
+            )
         )
         return Thresholds(warning, critical, metric.lower)
 
@@ -1056,7 +1061,11 @@ class CheckPVE:
 
         self._report_unreadable_tasks(unreadable)
 
-    @check_mode("certificate", needs_node=False, metrics=(Metric("days_left", lower=True),))
+    @check_mode(
+        "certificate",
+        needs_node=False,
+        metrics=(Metric("days_left", lower=True, default_warning=30, default_critical=7),),
+    )
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
         nodes = list(self._get_nodes())
@@ -1073,10 +1082,6 @@ class CheckPVE:
             nodes = [self.options.node]
 
         thresholds = self.get_thresholds("days_left")
-        if thresholds.warning is None:
-            thresholds = thresholds._replace(warning=30)
-        if thresholds.critical is None:
-            thresholds = thresholds._replace(critical=7)
 
         expired = []
         expiring = []
@@ -2011,7 +2016,10 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
             continue
         if warning < critical if lower else warning > critical:
             expected = "lower" if lower else "greater"
-            p.error(f"Critical value must be {expected} than warning value")
+            p.error(
+                f"Critical value must be {expected} than warning value "
+                f"(warning: {warning}, critical: {critical})"
+            )
 
 
 def parse_args(

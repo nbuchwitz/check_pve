@@ -206,6 +206,13 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="inverted thresholds of one datastore",
         ),
         pytest.param(
+            "-m certificate -w 3",
+            {},
+            3,
+            "must be lower than warning value (warning: 3.0, critical: 7)",
+            id="certificate warning below default critical",
+        ),
+        pytest.param(
             "-m backup -c delta:0 --ignore-no-backup",
             {
                 "cluster/resources": [{"type": "node", "node": "n1", "status": "online"}],
