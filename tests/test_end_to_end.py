@@ -1847,6 +1847,7 @@ def test_readme_lists_all_modes() -> None:
 
 @pytest.mark.parametrize("mode", ["vm", "vm-status"])
 def test_ambiguous_guest(mode: str, capsys: pytest.CaptureFixture) -> None:
+    """Require a VMID when two guests share a name."""
     guests = [VM, {**VM, "vmid": 101, "status": "stopped"}]
     code, output = run(f"-m {mode} --name web", {"cluster/resources": guests}, capsys)
     assert code == 3
@@ -1856,6 +1857,7 @@ def test_ambiguous_guest(mode: str, capsys: pytest.CaptureFixture) -> None:
 @pytest.mark.parametrize("mode", ["task-queue", "task-queue -c delta:60", "snapshot-age"])
 @pytest.mark.parametrize("node, expected", [("n1", 0), ("typo", 3)])
 def test_empty_node(mode: str, node: str, expected: int, capsys: pytest.CaptureFixture) -> None:
+    """Distinguish a quiet node from a misspelled node."""
     api = {
         "cluster/resources": NODES,
         "cluster/tasks": [],
@@ -1870,6 +1872,7 @@ def test_empty_node(mode: str, node: str, expected: int, capsys: pytest.CaptureF
 
 @pytest.mark.parametrize("store, expected", [("ds1", 0), ("typo", 3)])
 def test_empty_backup_history(store: str, expected: int, capsys: pytest.CaptureFixture) -> None:
+    """Accept empty history only for an existing datastore."""
     api = {"admin/datastore": [{"store": "ds1"}], "nodes/localhost/tasks": []}
     code, output = run(f"--product pbs -m backup --name {store}", api, capsys)
     assert code == expected
@@ -1878,6 +1881,7 @@ def test_empty_backup_history(store: str, expected: int, capsys: pytest.CaptureF
 
 
 def test_unsupported_interface(capsys: pytest.CaptureFixture) -> None:
+    """Report UNKNOWN when a named interface cannot be evaluated."""
     api = {"nodes/n1/network": [{"iface": "port", "type": "OVSPort", "active": 0}]}
     code, output = run("-m network-status -n n1 --name port", api, capsys)
     assert code == 3
@@ -1902,12 +1906,14 @@ def test_unsupported_interface(capsys: pytest.CaptureFixture) -> None:
     ],
 )
 def test_invalid_options(args: str, message: str, capsys: pytest.CaptureFixture) -> None:
+    """Reject invalid options before contacting the API."""
     code, output = run(args, {}, capsys)
     assert code == 3
     assert message in output
 
 
 def test_mixed_replication_jobs(capsys: pytest.CaptureFixture) -> None:
+    """Keep successful job durations alongside replication failures."""
     jobs = [
         {"id": "100-0", "duration": 12},
         {"id": "101-0", "guest": 101, "fail_count": 1, "error": "offline"},
@@ -1919,6 +1925,7 @@ def test_mixed_replication_jobs(capsys: pytest.CaptureFixture) -> None:
 
 
 def test_backup_exclusions(capsys: pytest.CaptureFixture) -> None:
+    """Combine explicit VMID exclusions with pool membership."""
     api = {
         "cluster/resources": NODES,
         "nodes/n1/tasks": [],
@@ -1931,6 +1938,7 @@ def test_backup_exclusions(capsys: pytest.CaptureFixture) -> None:
 
 
 def test_storage_without_capacity(capsys: pytest.CaptureFixture) -> None:
+    """Report availability without inventing usage metrics."""
     api = {"nodes/n1/storage": [{"storage": "iscsi", "active": 1, "total": 0}]}
     code, output = run("-m storage -n n1 --name iscsi", api, capsys)
     assert code == 0
@@ -1940,6 +1948,7 @@ def test_storage_without_capacity(capsys: pytest.CaptureFixture) -> None:
 
 @pytest.mark.parametrize("selector", ["", "--vmid 100"])
 def test_qemu_without_disk_usage(selector: str, capsys: pytest.CaptureFixture) -> None:
+    """Check QEMU guests without requiring disk statistics."""
     vm = {key: value for key, value in VM.items() if key not in ("disk", "maxdisk")}
     code, output = run(f"-m vm {selector}", {"cluster/resources": [vm]}, capsys)
     assert code == 0
@@ -1949,6 +1958,7 @@ def test_qemu_without_disk_usage(selector: str, capsys: pytest.CaptureFixture) -
 
 @pytest.mark.parametrize("used, expected", [(0, 0), (GIB, 3)])
 def test_zero_swap(used: int, expected: int, capsys: pytest.CaptureFixture) -> None:
+    """Distinguish disabled swap from inconsistent usage data."""
     api = {"nodes/n1/status": {"swap": {"used": used, "total": 0}}}
     code, output = run("-m swap -n n1", api, capsys)
     assert code == expected
