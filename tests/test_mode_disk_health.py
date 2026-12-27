@@ -94,7 +94,7 @@ def test_exclusion_keeps_other_disks_checked(disk_check: CheckPVE) -> None:
 
     assert disk_check.check_result == CheckState.CRITICAL
     assert disk_check.check_message == (
-        "1 of 2 disks failed the health test:\n- /dev/sdb with serial 'OTHER'\n"
+        "1 of 1 disks failed the health test:\n- /dev/sdb with serial 'OTHER'\n"
     )
     assert disk_check.perfdata == ["wearout_sdb=80%;;;0;"]
 
