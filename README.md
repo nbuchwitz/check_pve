@@ -402,6 +402,8 @@ Check all network interfaces on a node:
 OK - All network interfaces on node 'node1' are healthy
 ```
 
+Ports which are not configured to start and not used by a bridge or bond are skipped, unless selected with `--name`.
+
 Check specific interface (e.g., bond):
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m network-status -n node1 --name bond0

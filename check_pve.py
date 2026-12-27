@@ -785,6 +785,14 @@ class CheckPVE:
             self.check_message = "Could not fetch network interface data from API"
             return
 
+        # Interfaces used by a bond are covered by the state of the bond
+        bond_members = set()
+        used_ports = set()
+        for iface in data:
+            bond_members.update((iface.get("slaves") or "").split())
+            for key in ("bridge_ports", "ovs_ports", "ovs_bonds"):
+                used_ports.update((iface.get(key) or "").split())
+
         interfaces_down = []
         bonds_degraded = []
         found = name is None
@@ -843,8 +851,13 @@ class CheckPVE:
 
             # Check if bridge/vlan/regular interface is down
             elif iface_type in ("bridge", "vlan", "eth", "unknown") and not is_active:
-                # Only alert on bridge-ports and non-slave interfaces
-                if not iface.get("slave", 0):
+                is_unused = (
+                    iface_type in ("eth", "unknown")
+                    and not iface.get("autostart", 0)
+                    and iface.get("method", "manual") == "manual"
+                    and iface_name not in used_ports
+                )
+                if name is not None or not (iface_name in bond_members or is_unused):
                     interfaces_down.append(
                         {"name": iface_name, "type": iface_type, "reason": "Interface is down"}
                     )
