@@ -1,11 +1,8 @@
-FROM python:3
+FROM python:3-slim
 
-ADD check_pve.py /
-ADD check_pbs.py /
-ADD requirements.txt /
-RUN apt-get update
-RUN apt install -y python3 python3-requests python3-packaging
-RUN pip3 install -r requirements.txt
+COPY requirements.txt /
+RUN python -m pip install --no-cache-dir -r /requirements.txt
 
+COPY check_pve.py check_pbs.py /
 
 CMD ["tail", "-f", "/dev/null"]
