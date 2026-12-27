@@ -308,10 +308,17 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         ),
         pytest.param(
             "-m snapshot-age -c 10",
-            {"cluster/resources": []},
+            {"cluster/resources": [], "access/permissions": {}},
             3,
             "VM.Audit",
             id="no permission for any guest",
+        ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {"cluster/resources": [], "access/permissions": PERMISSIONS},
+            0,
+            "No snapshots exist",
+            id="cluster without guests",
         ),
         pytest.param(
             "-m backup --ignore-no-backup",
@@ -377,7 +384,8 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
                     {"iface": "bond0", "type": "OVSBond", "ovs_bonds": "eno1 eno2"},
                     {"iface": "eno1", "type": "eth", "active": 1},
                     {"iface": "eno2", "type": "eth"},
-                ]
+                ],
+                "access/permissions": PERMISSIONS,
             },
             1,
             "'bond0' degraded: 1/2",
@@ -397,10 +405,23 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         ),
         pytest.param(
             "-m network-status -n n1",
-            {"nodes/n1/network": [{"iface": "eno1", "type": "eth", "active": 1}]},
+            {
+                "nodes/n1/network": [{"iface": "eno1", "type": "eth", "active": 1}],
+                "access/permissions": {},
+            },
             0,
             "SDN.Audit",
             id="no permission for bridges",
+        ),
+        pytest.param(
+            "-m network-status -n n1",
+            {
+                "nodes/n1/network": [{"iface": "eno1", "type": "eth", "active": 1}],
+                "access/permissions": PERMISSIONS,
+            },
+            0,
+            "are healthy\n",
+            id="node without bridges",
         ),
     ],
 )

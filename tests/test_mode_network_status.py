@@ -26,6 +26,12 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     assert args.mode == "network-status" and args.ignore_interfaces == ["vmbr1", "bond1"]
 
 
+@pytest.fixture(autouse=True)
+def has_privilege() -> None:
+    with patch.object(CheckPVE, "_has_privilege", return_value=True):
+        yield
+
+
 @pytest.mark.parametrize(
     "mock_response, interface_name, expected_state, expected_message",
     [
