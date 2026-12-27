@@ -28,7 +28,8 @@
 import os
 import re
 import sys
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
+from collections import Counter
+from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple, Union
 
 try:
     import argparse
@@ -123,7 +124,8 @@ class Metric(NamedTuple):
 
     def matches(self, name: str) -> bool:
         """Check if this is the metric with the given name."""
-        return re.fullmatch(re.sub("<.+?>", ".+", self.name), name) is not None
+        pattern = re.sub("<.+?>", ".+", self.name.replace("<vmid>", "[1-9][0-9]*"))
+        return name == self.name or re.fullmatch(pattern, name) is not None
 
     def uses_unnamed(self, values_mb: bool) -> bool:
         """Check if thresholds without a name apply to this metric."""
@@ -340,7 +342,6 @@ class CheckMode(NamedTuple):
     name: str
     check: Callable
     needs_node: bool
-    needs_guest: bool
     metrics: Tuple[Metric, ...]
 
     def get_metric(self, name: str) -> Optional[Metric]:
@@ -375,13 +376,12 @@ def check_mode(
     *aliases: str,
     products: Tuple[Product, ...] = (PVE,),
     needs_node: bool = True,
-    needs_guest: bool = False,
     metrics: Tuple[Metric, ...] = (),
 ) -> Callable:
     """Make a method available as check mode. Aliases are old spellings of the name."""
 
     def register(check: Callable) -> Callable:
-        mode = CheckMode(name, check, needs_node, needs_guest, metrics)
+        mode = CheckMode(name, check, needs_node, metrics)
         for product in products:
             CHECK_MODES[product].update({spelling: mode for spelling in (name, *aliases)})
         return check
@@ -456,13 +456,15 @@ class CheckPVE:
         shown = f"{used} {unit}" if self.options.values_mb else f"{usage} %"
         return max(states, key=CheckState.get_severity), shown
 
-    def _set_summary(self, kind: str, results: List[Tuple[str, CheckState, str]]) -> None:
+    def _set_summary(
+        self, kind: str, results: List[Tuple[str, CheckState, str]], counts: str = ""
+    ) -> None:
         """Set the message to a list of names with their state and details."""
         problems = sum(state != CheckState.OK for _, state, _ in results)
         if problems:
-            self.check_message = f"{problems} of {len(results)} {kind} have problems:"
+            self.check_message = f"{problems} of {len(results)} {kind} have problems{counts}:"
         else:
-            self.check_message = f"All {len(results)} {kind} are OK:"
+            self.check_message = f"All {len(results)} {kind} are OK{counts}:"
 
         for name, state, details in results:
             self.check_message += f"\n- {name}: {details}"
@@ -472,21 +474,122 @@ class CheckPVE:
     @check_mode(
         "vm",
         needs_node=False,
-        needs_guest=True,
-        metrics=(Metric("cpu"), Metric("memory"), Metric("disk")),
+        metrics=(
+            Metric("cpu"),
+            Metric("memory"),
+            Metric("disk"),
+            Metric("cpu_<vmid>", fallback="cpu"),
+            Metric("memory_<vmid>", fallback="memory"),
+            Metric("disk_<vmid>", fallback="disk"),
+        ),
     )
+    @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vm(self) -> None:
-        """Check status and resource usage of virtual machine by vmid or name."""
-        self._check_guest()
+        """Check status and resource usage of all guests or a single one."""
+        self._check_guests(only_status=False)
 
-    @check_mode("vm-status", "vm_status", needs_node=False, needs_guest=True)
+    @check_mode("vm-status", "vm_status", needs_node=False)
+    @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vm_status(self) -> None:
-        """Check only the status of virtual machine by vmid or name."""
-        self._check_guest(only_status=True)
+        """Check only the status of all guests or a single one."""
+        self._check_guests(only_status=True)
 
-    def _check_guest(self, only_status: bool = False) -> None:
+    def _check_guests(self, only_status: bool) -> None:
+        guests = self._get_guests()
+        if self.options.name is None and self.options.vmid is None:
+            self._check_all_guests(guests, only_status)
+        else:
+            self._check_single_guest(guests, only_status)
+
+    def _check_all_guests(self, data: List[Dict], only_status: bool) -> None:
+        ignored = set(self.options.ignore_vmids)
+        for pool in self.options.ignore_pools:
+            ignored.update(self._get_pool_members(pool))
+
+        guests = [
+            guest
+            for guest in data
+            if not guest.get("template")
+            and self.options.node in (None, guest["node"])
+            and guest["vmid"] not in ignored
+        ]
+        if not guests:
+            self._report_no_guests(data)
+            return
+
+        results = []
+        statuses = Counter()
+        unreachable = set()
+        for guest in sorted(guests, key=lambda guest: guest["vmid"]):
+            vmid, status = guest["vmid"], guest["status"]
+            statuses[status] += 1
+            state, details = CheckState.OK, status
+            if not self.options.ignore_vm_status:
+                try:
+                    state, reason = self._check_expected_status(guest, unreachable)
+                    details += reason
+                except RequestError as e:
+                    # More timeouts could exceed the time limit of the monitoring system
+                    if isinstance(e, NoResponseError):
+                        unreachable.update(guest["node"] for guest in guests)
+                    elif 595 <= e.rc <= 599:
+                        unreachable.add(guest["node"])
+                    state = CheckState.UNKNOWN
+                    details += ", could not check if it starts at boot"
+
+            if status == "running" and not only_status:
+                for usage_state, usage in self._check_guest_usage(guest, f"_{vmid}"):
+                    state = max(state, usage_state, key=CheckState.get_severity)
+                    details += f", {usage}"
+
+            self.raise_result(state)
+            name = f"{guest['name']} ({vmid})" if "name" in guest else str(vmid)
+            results.append((name, state, details))
+
+        results.sort(key=lambda result: result[1].get_severity(), reverse=True)
+        counts = "".join(f", {count} {status}" for status, count in statuses.most_common())
+        self._set_summary("guests", results, counts)
+
+    def _report_no_guests(self, data: List[Dict]) -> None:
+        """Set the result if there are no guests to check, which is normal for an empty node."""
+        node = self.options.node
+        if node is not None and node not in self._get_nodes():
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message = f"Node '{node}' not found"
+        elif data or self._has_privilege("/vms", "VM.Audit"):
+            self.check_message = "No guests to check" + (f" on node '{node}'" if node else "")
+        else:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message = "No guests found (requires the 'VM.Audit' permission)"
+
+    def _check_expected_status(self, guest: Dict, unreachable: Set[str]) -> Tuple[CheckState, str]:
+        """Check the status of a guest and return the state with the reason.
+
+        Without --expected-vm-status, guests which start at boot have to be running.
+        """
+        status = guest["status"]
+        expected_states = self.options.expected_vm_status
+        if expected_states:
+            if status in expected_states:
+                return CheckState.OK, ""
+            return CheckState.CRITICAL, f", expected {' or '.join(expected_states)}"
+
+        if status == "running":
+            return CheckState.OK, ""
+        if status == "unknown":
+            # The node of the guest is offline
+            return CheckState.UNKNOWN, ""
+        if guest["node"] in unreachable:
+            raise RequestError("Node is not reachable")
+
+        config = self.api.get(f"nodes/{guest['node']}/{guest['type']}/{guest['vmid']}/config")
+        if int(config.get("onboot", 0)):
+            return CheckState.CRITICAL, ", but starts at boot"
+        return CheckState.OK, ""
+
+    def _check_single_guest(self, data: List[Dict], only_status: bool) -> None:
         expected_states = self.options.expected_vm_status or ["running"]
-        guests = [guest for guest in self._get_guests() if self._is_guest_selected(guest)]
+        guests = [guest for guest in data if self._is_guest_selected(guest)]
         if not guests:
             self.check_message = f"VM or LXC '{self.options.name or self.options.vmid}' not found"
             self.raise_result(CheckState.WARNING)
@@ -513,21 +616,31 @@ class CheckPVE:
         if status == "running" and not only_status:
             self._check_guest_usage(vm)
 
-    def _check_guest_usage(self, vm: Dict) -> None:
-        self._check_metric("cpu", round(vm["cpu"] * 100, 2))
+    def _check_guest_usage(self, vm: Dict, label_suffix: str = "") -> List[Tuple[CheckState, str]]:
+        """Check the usage of a guest and return the state and text of each metric."""
+        vmid, unit = vm["vmid"], self.options.unit
+        cpu = round(vm["cpu"] * 100, 2)
+        state = self._check_metric(f"cpu_{vmid}", cpu, label=f"cpu{label_suffix}")
+        results = [(state, f"CPU {cpu} %")]
         for metric, used, total in (
             ("memory", vm["mem"], vm["maxmem"]),
             ("disk", vm["disk"], vm["maxdisk"]),
         ):
+            if metric == "disk" and label_suffix and vm["type"] != "lxc":
+                # The API has no disk usage of virtual machines
+                continue
+
+            name, label = f"{metric}_{vmid}", f"{metric}{label_suffix}"
             if self.options.values_mb:
-                self._check_metric(
-                    metric,
-                    self.scale_value(used),
-                    unit=self.options.unit,
-                    max_value=self.scale_value(total),
-                )
+                value = self.scale_value(used)
+                state = self._check_metric(name, value, unit, self.scale_value(total), label)
+                results.append((state, f"{metric} {round(value, 2)} {unit}"))
             else:
-                self._check_metric(metric, self.get_value(used, total))
+                value = self.get_value(used, total)
+                state = self._check_metric(name, value, label=label)
+                results.append((state, f"{metric} {value} %"))
+
+        return results
 
     def _get_guests(self) -> List[Dict]:
         """Get all virtual machines and containers of the cluster."""
@@ -536,7 +649,7 @@ class CheckPVE:
     def _is_guest_selected(self, guest: Dict) -> bool:
         """Check if a guest is selected with --name or --vmid, or if none is given."""
         idx = self.options.name or self.options.vmid
-        return not idx or idx in (guest.get("name"), guest.get("vmid"))
+        return idx is None or idx in (guest.get("name"), guest.get("vmid"))
 
     def _get_nodes(self) -> Dict[str, Optional[str]]:
         """Get the names of all nodes of the cluster and their status."""
@@ -1299,21 +1412,21 @@ class CheckPVE:
                 self._print_setup_step("FAILED", f"{name} on {path} is missing")
                 missing_basic.append(name)
 
-        optional = [
-            (mode, privilege)
-            for mode in dict.fromkeys(CHECK_MODES[self.product].values())
-            for privilege in getattr(mode.check, "privileges", ())
-            if privilege.product is self.product
-        ]
+        optional = {}
+        for mode in dict.fromkeys(CHECK_MODES[self.product].values()):
+            for privilege in getattr(mode.check, "privileges", ()):
+                if privilege.product is self.product:
+                    optional.setdefault(privilege, []).append(mode.name)
+
         if optional:
             print("\nOptional privileges:")
-            for mode, privilege in optional:
+            for privilege, modes in optional.items():
                 if privilege.before and version.parse(product_version) >= version.parse(
                     privilege.before
                 ):
                     continue
 
-                usage = f"only needed for {mode.name} {privilege.purpose}".rstrip()
+                usage = f"only needed for {', '.join(modes)} {privilege.purpose}".rstrip()
                 if self._has_privilege(privilege.path, *privilege.names):
                     self._print_setup_step("OK", str(privilege), usage)
                 else:
@@ -1662,12 +1775,7 @@ class CheckPVE:
             )
 
     def _get_pool_members(self, pool: str) -> List[int]:
-        """Get a list of vmids, which are members of a given resource pool.
-
-        NOTE: The request needs the Pool.Audit permission!
-        """
-        members = []
-
+        """Get the IDs of the guests in a pool."""
         try:
             try:
                 pools = self.api.get("pools", params={"poolid": pool})
@@ -1679,18 +1787,14 @@ class CheckPVE:
             except RequestError:
                 # Proxmox VE < 8.1
                 data = self.api.get(f"pools/{pool}")
-
-            for member in data.get("members", []):
-                # Pools can also contain storages
-                if "vmid" in member:
-                    members.append(member["vmid"])
-        except RequestError:
-            self.check_message += (
-                f"\nUnable to fetch members of pool '{pool}'. "
+        except RequestError as e:
+            raise RequestError(
+                f"Unable to fetch members of pool '{pool}'. "
                 "Check if the name is correct and the role has the 'Pool.Audit' permission"
-            )
+            ) from e
 
-        return members
+        # Pools can also contain storages
+        return [member["vmid"] for member in data.get("members", []) if "vmid" in member]
 
     def _get_task_history(self, delta: float, **params: str) -> Tuple[List, List]:
         """Get tasks started within the given time and the nodes which could not be read.
@@ -1768,7 +1872,10 @@ class CheckPVE:
                 ignored_vmids = []
                 for pool in self.options.ignore_pools:
                     # ignore vms based on their membership of a certain pool
-                    ignored_vmids += self._get_pool_members(pool)
+                    try:
+                        ignored_vmids += self._get_pool_members(pool)
+                    except RequestError as e:
+                        self.check_message += f"\n{e.message}"
 
                 if self.options.ignore_vmids:
                     # ignore vms based on their id
@@ -2068,14 +2175,13 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
     if mode.needs_node and not options.node:
         p.error(f"--mode {options.mode} requires node name (--node)")
 
-    if mode.needs_guest and not (options.name or options.vmid):
-        p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
-
     ignored = []
     if mode.name == "storage":
         ignored = options.ignore_storages
     elif options.product == "pbs" and mode.name in ("datastore", "jobs", "backup", "backup-age"):
         ignored = options.ignore_datastores
+    if mode.name in ("vm", "vm-status") and options.vmid in options.ignore_vmids:
+        p.error(f"Guest {options.vmid} can not be selected with --vmid and ignored")
     if options.name in ignored:
         p.error(f"'{options.name}' can not be selected with --name and ignored")
 
