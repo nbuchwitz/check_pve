@@ -328,7 +328,7 @@ class CheckPVE:
                         cookies=self.__cookies,
                         headers=self.__headers,
                         params=kwargs.get("params", None),
-                        timeout=CHECK_API_TIMEOUT,
+                        timeout=kwargs.get("timeout", CHECK_API_TIMEOUT),
                     )
                 except requests.exceptions.RequestException as e:
                     if kwargs.get("raise_no_response", False):
@@ -390,7 +390,12 @@ class CheckPVE:
             return None
 
         if response.ok:
-            return response.json()["data"]
+            try:
+                return response.json()["data"]
+            except (ValueError, KeyError, TypeError) as e:
+                if kwargs.get("raise_no_response", False):
+                    raise NoResponseError(str(e), 0) from e
+                raise
 
         message = "Could not fetch data from API: "
         if response.status_code == 401:
@@ -943,12 +948,14 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
         data = self.request(url)
 
+        selected = []
         unhealthy = []
         found = name is None
         healthy_conditions = ["online"]
         for pool in data:
             found = found or name == pool["name"]
             if (name is not None and name == pool["name"]) or name is None:
+                selected.append(pool["name"])
                 if pool["health"].lower() not in healthy_conditions:
                     unhealthy.append(pool)
 
@@ -969,6 +976,27 @@ class CheckPVE:
                     self.check_message = f"ZFS pool '{name}' is healthy"
                 else:
                     self.check_message = "All ZFS pools are healthy"
+
+            self._add_zfs_status(selected)
+
+    def _add_zfs_status(self, pools: List[str]) -> None:
+        """Add the status texts of the pools, e.g. about available upgrades, to the message."""
+        # Do not delay the result for too long, as the texts are only informational
+        deadline = datetime.now().timestamp() + 10
+        for name in pools:
+            if datetime.now().timestamp() > deadline:
+                return
+
+            url = self.get_url(f"nodes/{self.options.node}/disks/zfs/{name}")
+            try:
+                data = self.request(url, raise_error=True, raise_no_response=True, timeout=5)
+            except NoResponseError:
+                return
+            except RequestError:
+                continue
+
+            if isinstance(data, dict) and data.get("status"):
+                self.check_message += f"\n- {name}: {' '.join(str(data['status']).split())}"
 
     @check_mode("ceph-health", needs_node=False)
     def check_ceph_health(self) -> None:

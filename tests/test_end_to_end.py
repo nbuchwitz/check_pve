@@ -1,5 +1,6 @@
 """End-to-end tests against a fake API."""
 
+import json
 import re
 import shlex
 import subprocess
@@ -81,6 +82,10 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
 
     def fake_get(url: str, **kwargs: Any) -> MagicMock:
         data = api[url.split("/api2/json/")[1]]
+        if isinstance(data, Exception):
+            raise data
+        if isinstance(data, bytes):
+            return MagicMock(ok=True, json=lambda: json.loads(data))
         if isinstance(data, int):
             return MagicMock(ok=False, status_code=data, reason="error")
         params = kwargs.get("params") or {}
@@ -997,6 +1002,79 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             2,
             "VM 'web' is prelaunch (expected: stopped or paused)",
             id="none of several expected vm statuses",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "ONLINE"}],
+                "nodes/n1/disks/zfs/tank": {"status": "Some features are not\nenabled."},
+            },
+            0,
+            "All ZFS pools are healthy\n- tank: Some features are not enabled.",
+            id="zfs pool with status text",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "DEGRADED"}],
+                "nodes/n1/disks/zfs/tank": 403,
+            },
+            2,
+            "- tank (DEGRADED) is not healthy",
+            id="degraded zfs pool without access to details",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "SUSPENDED"}],
+                "nodes/n1/disks/zfs/tank": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "- tank (SUSPENDED) is not healthy",
+            id="suspended zfs pool with timeout for details",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "SUSPENDED"}],
+                "nodes/n1/disks/zfs/tank": b'{"data": {',
+            },
+            2,
+            "- tank (SUSPENDED) is not healthy",
+            id="suspended zfs pool with incomplete details",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "SUSPENDED"}],
+                "nodes/n1/disks/zfs/tank": b"{}",
+            },
+            2,
+            "- tank (SUSPENDED) is not healthy",
+            id="suspended zfs pool with details without data",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "SUSPENDED"}],
+                "nodes/n1/disks/zfs/tank": None,
+            },
+            2,
+            "- tank (SUSPENDED) is not healthy",
+            id="suspended zfs pool with empty details",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1 --name tank",
+            {
+                "nodes/n1/disks/zfs": [
+                    {"name": "rpool", "health": "ONLINE"},
+                    {"name": "tank", "health": "ONLINE"},
+                ],
+                "nodes/n1/disks/zfs/tank": {"status": "text"},
+            },
+            0,
+            "ZFS pool 'tank' is healthy\n- tank: text",
+            id="status text of the selected zfs pool only",
         ),
     ],
 )

@@ -459,7 +459,10 @@ Check for specific pool:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m zfs-health -n pve --name rpool
 OK - ZFS pool 'rpool' is healthy
+- rpool: Some supported and requested features are not enabled on the pool. The pool can still be used, but some features are unavailable.
 ```
+
+The status text is only informational and does not change the result.
 
 **Check ZFS pool fragmentation**
 ```
