@@ -1216,12 +1216,17 @@ class CheckPVE:
         members = []
 
         try:
-            url = self.get_url(f"pools/{pool}")
-            pools = self.request(url, raise_error=True)
-            for pool in pools.get("members", []):
+            try:
+                url = self.get_url("pools")
+                data = self.request(url, params={"poolid": pool}, raise_error=True)[0]
+            except RequestError:
+                # Proxmox VE < 8.1
+                data = self.request(self.get_url(f"pools/{pool}"), raise_error=True)
+
+            for member in data.get("members", []):
                 # Pools can also contain storages
-                if "vmid" in pool:
-                    members.append(pool["vmid"])
+                if "vmid" in member:
+                    members.append(member["vmid"])
         except RequestError:
             self.check_message += (
                 f"\nUnable to fetch members of pool '{pool}'. "

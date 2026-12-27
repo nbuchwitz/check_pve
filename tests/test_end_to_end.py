@@ -271,6 +271,7 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
                 "cluster/resources": NODES,
                 "nodes/n1/tasks": [],
                 "cluster/backup-info/not-backed-up": [{"vmid": 100}],
+                "pools": 403,
                 "pools/test": 403,
             },
             1,
@@ -353,6 +354,18 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             1,
             "'bond0' degraded: 1/2",
             id="degraded ovs bond",
+        ),
+        pytest.param(
+            "-m backup --ignore-pools parent/child",
+            {
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [],
+                "cluster/backup-info/not-backed-up": [{"vmid": 100}],
+                "pools": [{"poolid": "parent/child", "members": [{"vmid": 100}]}],
+            },
+            0,
+            "0 backup tasks failed",
+            id="guest in ignored nested pool",
         ),
     ],
 )
