@@ -269,6 +269,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "Unable to fetch members of pool 'test'",
             id="pool without permission",
         ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {"cluster/resources": []},
+            3,
+            "VM.Audit",
+            id="no permission for any guest",
+        ),
     ],
 )
 def test_exit_code_and_output(

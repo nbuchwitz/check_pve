@@ -512,6 +512,12 @@ class CheckPVE:
                 )
             self.check_message = message
             self.check_result = CheckState.WARNING
+        elif not data:
+            self.check_message = (
+                f"No replication jobs found on {self.options.node} "
+                "(requires the 'VM.Audit' permission)"
+            )
+            self.check_result = CheckState.OK
         else:
             self.check_message = f"No failed replication jobs on {self.options.node}"
             self.check_result = CheckState.OK
@@ -1272,6 +1278,14 @@ class CheckPVE:
             "cluster/resources",
         )
         data = self.request(url, params={"type": "vm"})
+
+        # The API omits guests without permission
+        if not data:
+            self.check_result = CheckState.UNKNOWN
+            self.check_message = (
+                "No VM or LXC found. Check if the role has the 'VM.Audit' permission"
+            )
+            return
 
         warnings = []
         criticals = []
