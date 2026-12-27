@@ -2453,7 +2453,7 @@ class CheckPVE:
             or options.api_token
             or options.api_token_file
         ):
-            missing.append("--password, --api-password-file, --api-token or --api-token-file")
+            missing.append("--password, --password-file, --api-token or --api-token-file")
         if not options.mode and not options.check_setup:
             missing.append("--mode")
 
