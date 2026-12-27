@@ -156,6 +156,14 @@ def test_guest_named_like_template(capsys: pytest.CaptureFixture) -> None:
     assert "is running" in output
 
 
+def test_storage_with_host_vmid(capsys: pytest.CaptureFixture) -> None:
+    """Icinga can pass a host VMID to a storage service."""
+    api = {"nodes/n1/storage": [{"storage": "x", "active": 1, "used": 1, "total": 2}]}
+    code, output = run("-m storage -n n1 --name x --vmid 5", api, capsys)
+    assert code == 0
+    assert "Usage of storage 'x' is 50.0 %" in output
+
+
 @pytest.mark.parametrize(
     "args, api, exit_code, expected_output",
     [
@@ -1848,3 +1856,26 @@ def test_unsupported_interface(capsys: pytest.CaptureFixture) -> None:
     code, output = run("-m network-status -n n1 --name port", api, capsys)
     assert code == 3
     assert "OVSPort" in output
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ("-m cpu -n n1 -w abc", "Invalid threshold format: abc"),
+        ("-m cpu -n n1 -w 80,90", "Invalid threshold format: 80,90"),
+        ("-m cpu -n n1 -w usage:1.2.3", "Invalid threshold format: usage:1.2.3"),
+        ("-m cpu -n n1 -c nan", "finite"),
+        ("-m cpu -n n1 -w inf", "finite"),
+        ("-m cpu -n n1 -c usage:" + "9" * 400, "finite"),
+        ("-m vm -w cpu:90,cpu:70", "Duplicate threshold"),
+        ("-m vm --name web --vmid 100", "mutually exclusive"),
+        ("-m vm_status --name web --vmid 100", "mutually exclusive"),
+        ("-m snapshot-age --name web --vmid 100", "mutually exclusive"),
+        ("-m backup -w 3600", "only be set with --critical"),
+        ("--product pbs -m backup -w 3600", "only be set with --critical"),
+    ],
+)
+def test_invalid_options(args: str, message: str, capsys: pytest.CaptureFixture) -> None:
+    code, output = run(args, {}, capsys)
+    assert code == 3
+    assert message in output
