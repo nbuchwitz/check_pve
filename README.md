@@ -200,7 +200,7 @@ Check Options:
 **Check cluster health**
 ```
 ./check_pve.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m cluster
-OK - Cluster 'proxmox1' is healthy'
+OK - Cluster 'proxmox1' is healthy
 ```
 
 **Check PVE version**

@@ -644,11 +644,11 @@ class CheckPVE:
             if node_count > nodes_online_count:
                 diff = node_count - nodes_online_count
                 self.check_result = CheckState.WARNING
-                self.check_message = f"Cluster '{cluster}' is healthy, but {diff} node(s) offline'"
+                self.check_message = f"Cluster '{cluster}' is healthy, but {diff} node(s) offline"
             else:
                 # Healthy cluster
                 self.check_result = CheckState.OK
-                self.check_message = f"Cluster '{cluster}' is healthy'"
+                self.check_message = f"Cluster '{cluster}' is healthy"
 
             self.add_perfdata("nodes_total", node_count, unit="")
             self.add_perfdata("nodes_online", nodes_online_count, unit="")
