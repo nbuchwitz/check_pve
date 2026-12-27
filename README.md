@@ -43,7 +43,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 | `zfs-fragmentation` | Fragmentation of ZFS pools | ✓ | ✓ |
 | `zfs-health` | Health of ZFS pools | ✓ | ✓ |
 
-Use `check_pve.py` for Proxmox VE and `check_pbs.py` for a Proxmox Backup Server. `check_pbs.py` is a shortcut for `check_pve.py --product pbs` and needs `check_pve.py` in the same directory.
+Use `check_pve.py` for Proxmox VE and `check_pve.py --product pbs` for Proxmox Backup Server. The `check_pbs.py` shortcut needs `check_pve.py` in the same directory.
 
 ## Setup
 
@@ -79,13 +79,11 @@ pip3 install -r requirements.txt
 ```
 docker build -t check_pve .
 ```
-After this, you can start the container like so:
+Start the container.
 ```
 docker run -d --name check_pve --rm check_pve
 ```
-The container bundles the required dependencies and can run in environments where installing those packages is not possible.
-
-Running a check is as simple as:
+The container includes the Python dependencies. Run checks with `docker exec`.
 ```
 docker exec check_pve python check_pve.py ....rest of the default arguments listed below....
 ```
@@ -113,9 +111,9 @@ Add those you need to the role:
 pveum rolemod Monitoring --append --privs SDN.Audit,Pool.Audit
 ```
 
-**Important:** The `VM.Monitor` privilege was removed in Proxmox VE 9.0; on older versions it may still be required.
+Proxmox VE 9.0 removed `VM.Monitor`. Older versions may still require it.
 
-Create a user named `monitoring` and set password:
+Create the user `monitoring@pve`.
 
 ```
 pveum useradd monitoring@pve --comment "The ICINGA 2 monitoring user"
@@ -129,7 +127,7 @@ Create an API token named `monitoring` for the user `monitoring` with backend `p
 pveum user token add monitoring@pve monitoring
 ```
 
-Please save the token secret — it cannot be retrieved later.
+Save the token secret now. You cannot retrieve it later.
 
 Assign role `Monitoring` to token `monitoring` and the user `monitoring@pve`:
 
@@ -209,9 +207,9 @@ Privileges which are only granted for single guests or storages are not taken in
 
 ### Icinga 2
 
-The `icinga2` folder contains the command definition and service examples for use with Icinga2.
+The `icinga2` directory contains the check command and sample services.
 
-For Icinga Director users, it contains a basket with service templates, service sets and the command itself. Before importing it, you first have to change the base service template, because your setup probably uses a different base service template than the one in the basket (`Base Service`).
+The Icinga Director basket includes the command, service templates and service sets. If your base template has a different name, replace `Base Service` before importing the basket.
 
 ```
 # Update the base service template
@@ -221,9 +219,9 @@ sed -i 's/Base Service/<YOUR_BASE_SERVICE_TEMPLATE>/' pve.json
 icingacli director basket restore --verbose < pve.json
 ```
 
-The service sets are split into two parts - one for cluster wide checks (e.g., `pve-cluster` or `pve-ceph-health`) and one for per-host checks. This makes it easier to schedule downtimes during maintenances on one host. Therefore, add the `Proxmox` service set to all of your hosts and add the `Proxmox-Clusterwide` service set to only one of them.
+Assign `Proxmox` to each PVE host and `Proxmox-Clusterwide` to one host per cluster. This lets you schedule downtime for a single host separately from cluster checks.
 
-For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`. Without the Director, set `vars.pve_product = "pbs"` on the host, see `service.conf`. Icinga only needs `check_pve.py`.
+For PBS, use `Proxmox-Backup-Server`. Without Director, set `vars.pve_product = "pbs"` on the host as in `service.conf`. Icinga only needs `check_pve.py`.
 
 ### CLI Usage
 
@@ -379,7 +377,7 @@ WARNING - 1 of 2 storages have problems:
 - vms: 85.0 % used (WARNING)|usage_local=54.23%;80.0;90.0;0; used_local=128513.11MiB;;;0;236980.36 usage_vms=85.0%;80.0;90.0;0; used_vms=870400.0MiB;;;0;1024000.0
 ```
 
-Set limits per storage with `-w usage_local:90`. An inactive storage is CRITICAL. Exclude storages with `--ignore-storage <NAME>`.
+Use `-w usage_local:90` to set a limit for one storage or `--ignore-storage <NAME>` to skip it. Inactive storage is CRITICAL. If an active storage reports no capacity, the check shows `available` and omits usage metrics.
 
 Check a single storage:
 ```
@@ -411,17 +409,17 @@ CRITICAL - 2 of 4 guests have problems, 2 running, 2 stopped:
 - test (110): stopped|cpu_101=3.1%;;;0; memory_101=85.2%;80.0;90.0;0; cpu_104=12.0%;;;0; memory_104=71.5%;80.0;90.0;0;
 ```
 
-A guest which is not running is CRITICAL if its option "Start at boot" is set. Use `--expected-vm-status running` if all guests have to run, or `--ignore-vm-status` to ignore the status.
+By default, a stopped guest is CRITICAL if "Start at boot" is set. Use `--expected-vm-status running` to require all guests to run.
 
 Set limits per guest with `-w memory_101:90`. Exclude guests with `--ignore-vmid <VMID>` or `--ignore-pools <NAME>`.
 
-Check a single guest:
+Select a guest by `--name` or `--vmid`. If several guests share a name, `vm` and `vm-status` return UNKNOWN. Use the VMID to select one.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm
 OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;; memory=8.33%;;
 ```
 
-You can also pass a container name for the VM check:
+The same command accepts a container name. Only containers report disk usage.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-lxc
 OK - LXC 'test-lxc' on node 'node1' is running|cpu=0.11%;; memory=13.99%;;
@@ -433,7 +431,7 @@ With memory thresholds:
 OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;; memory=40.33%;50.0;80.0
 ```
 
-With a specified node name, the check plugin verifies on which node the VM runs:
+For a single guest, `--node` warns if the guest runs elsewhere.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm -n node1 --name test-vm
 OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;; memory=8.33%;;
@@ -442,7 +440,7 @@ OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;; memory=8.33%;;
 WARNING - VM 'test-vm' is running on node 'node2' instead of 'node1'|cpu=1.85%;; memory=8.33%;;
 ```
 
-If you only want to gather metrics and don't care about the VM status, add the `--ignore-vm-status` flag:
+Use `--ignore-vm-status` to check usage alone.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm --ignore-vm-status
 OK - VM 'test-vm' is not running
@@ -456,7 +454,7 @@ OK - VM 'test-vm' is stopped on node 'node1'
 
 Proxmox VE sets the status of a stopped VM to `prelaunch` during a backup. Accept both with `--expected-vm-status stopped,prelaunch`.
 
-For host-alive checks without gathering performance data, use `vm-status` instead of `vm`. The parameters are the same as with `vm`.
+For host checks, `vm-status` accepts the same guest options as `vm` and skips usage metrics.
 
 **Check swap usage**
 ```
@@ -510,7 +508,7 @@ WARNING - Fragmentation of ZFS pool 'diskpool' is above thresholds: 50 %|fragmen
 
 **Check VZDump Backups**
 
-Check task history of the last 24 hours on all nodes:
+By default, `backup` checks the last 24 hours of task history on all nodes.
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup
@@ -518,27 +516,27 @@ CRITICAL - 8 backup tasks successful, 1 backup tasks failed within the last 8640
 - Guest 103 on node 'node1' at 2026-12-26 21:00: unable to find VM '103'
 ```
 
-The reasons are shown for the last 10 failed tasks.
+The check lists the reasons for the last 10 failures.
 
-Check for specific node and time frame (in seconds):
+Use `-n` to limit task history to one node and `-c` to set the time window in seconds. The schedule check still covers the cluster.
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup -n pve -c 604800
 OK - 14 backup tasks successful, 0 backup tasks failed within the last 604800.0s
 ```
 
-Ignore a VM by its ID in the backup check:
+Exclude a guest from the schedule check with `--ignore-vmid`. Failed tasks still count.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup --ignore-vmid 123
 ```
 
-Ignore any VM with unconfigured backup in the backup check:
+Use `--ignore-no-backup` to skip the schedule check.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup --ignore-no-backup
 ```
 
 **Check snapshot age**
-Check age of snapshots on all nodes (thresholds are specified in seconds):
+Set snapshot age limits in seconds. By default, the check covers all nodes.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m snapshot-age -w 43200 -c 86400
 ```
@@ -561,7 +559,7 @@ You can also filter by VM/Container ID:
 
 **Check network interface status**
 
-This only checks if an interface is enabled. The API does not provide the link state, so a pulled cable or a failed LACP negotiation is not detected.
+The API reports whether an interface is enabled. The check cannot detect a pulled cable or failed LACP negotiation. Selecting an unsupported interface type with `--name` returns UNKNOWN.
 
 Check all network interfaces on a node:
 ```
@@ -597,7 +595,7 @@ Check cluster-wide task queue:
 OK - Cluster: 2 tasks running (1 backup, 1 qmigrate)|running_tasks=2;; failed_tasks=0;0;
 ```
 
-Check task queue for specific node:
+Use `-n` to check one node. Both `task-queue` and `snapshot-age` return UNKNOWN for a missing node.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -n node1
 OK - Node 'node1': 1 tasks running (1 backup)|running_tasks=1;; failed_tasks=0;0;
@@ -673,13 +671,13 @@ The alert remains until the job succeeds. Interrupted jobs with the state `unkno
 
 **Check backup tasks**
 
-Check for failed backups within the last 24 hours, or another time frame in seconds with `-c`:
+PBS checks the last 24 hours by default. Set a different window in seconds with `-c`. Both PVE and PBS reject `-w` in `backup` mode.
 ```
 ./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
 OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
 ```
 
-Backups which were never started are only noticed by `backup-age`.
+If no tasks match `--name`, the check verifies that the datastore exists. An unknown datastore returns UNKNOWN. Use `backup-age` to catch missed runs.
 
 **Check backup age**
 
@@ -690,7 +688,9 @@ WARNING - 1 of 12 last backups are too old:
 - store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
 ```
 
-Backups of deleted guests remain on the server. Exclude them with `--ignore-group vm/122`. Guests which were never backed up are not known to the Backup Server.
+If a datastore times out, `backup-age` moves on to the next one and limits each remaining request to five seconds. After 45 seconds it skips any remaining requests and reports the results so far.
+
+PBS keeps backups of deleted guests. Exclude them with `--ignore-group vm/122`. PBS cannot report guests it has never backed up.
 
 The modes `datastore`, `jobs`, `backup` and `backup-age` check all datastores. Use `--name` or `--ignore-datastore` to select them.
 
@@ -698,14 +698,14 @@ The modes `datastore`, `jobs`, `backup` and `backup-age` check all datastores. U
 
 ### Individual thresholds per metric
 
-You can either specify a threshold for warning or critical which is applied to all metrics or define individual thresholds like this (`name:value,name:value,...`):
+For `vm`, a single limit applies to all usage metrics. To set separate limits, use `name:value,name:value,...`. Give each metric once per option and use finite numbers.
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm -w memory:50 -c cpu:50,memory:80
 OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;50.0; memory=40.33%;50.0;80.0
 ```
 
-An unknown name results in UNKNOWN and a list of the available ones.
+An unknown metric returns UNKNOWN and lists the available metrics.
 
 ### Could not connect to PVE API: Failed to resolve hostname
 
