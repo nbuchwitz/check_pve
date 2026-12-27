@@ -1,9 +1,10 @@
+from pathlib import Path
 import requests
 from unittest.mock import patch
 
 import pytest
 
-from check_pve import RequestError
+from check_pve import ProxmoxAPI, RequestError
 
 
 def test_sslerror_is_reported_as_certificate_issue(api):
@@ -74,3 +75,14 @@ def test_http_error_contains_reason(api):
         "Could not fetch data from API: HTTP error code was 500 "
         "(binary not installed: /usr/bin/ceph-mon)"
     )
+
+
+def test_password_file(api: ProxmoxAPI, tmp_path: Path) -> None:
+    """Keep spaces in the password and drop the line ending."""
+    path = tmp_path / "password"
+    path.write_bytes(b" secret \r\nignored")
+    api.options.api_password_file = str(path)
+    with patch("check_pve.requests.post") as post:
+        post.return_value.json.return_value = {"data": {"ticket": "ticket"}}
+        api.login()
+    assert post.call_args.kwargs["data"]["password"] == " secret "
