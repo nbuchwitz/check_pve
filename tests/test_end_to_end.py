@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from check_pve import main
+from check_pve import CheckState, main
 
 GIB = 2**30
 NOW = int(time.time())
@@ -230,6 +230,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "'web' is running",
             id="vm-status without node",
         ),
+        pytest.param(
+            "-m memory",
+            {},
+            3,
+            "requires node name",
+            id="missing node",
+        ),
+        pytest.param(
+            "-m memory -n n1 -w 90 -c 80",
+            {},
+            3,
+            "Critical value must be greater",
+            id="critical threshold below warning",
+        ),
     ],
 )
 def test_exit_code_and_output(
@@ -250,5 +264,7 @@ def test_exit_code_and_output(
         with pytest.raises(SystemExit) as result:
             main()
 
-    assert expected_output in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert output.startswith(f"{CheckState(exit_code).name} - ")
+    assert expected_output in output
     assert result.value.code == exit_code

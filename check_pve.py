@@ -136,6 +136,14 @@ class RequestError(Exception):
         super().__init__(self.message)
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    """Argument parser which reports usage errors as UNKNOWN."""
+
+    def error(self, message: str) -> None:
+        """Exit with UNKNOWN instead of 2 (CRITICAL)."""
+        CheckPVE.output(CheckState.UNKNOWN, message)
+
+
 class CheckPVE:
     """Check command for Proxmox VE."""
 
@@ -1541,7 +1549,7 @@ class CheckPVE:
         Accept an optional argv list for testing convenience and return the parsed
         options namespace.
         """
-        p = argparse.ArgumentParser(description="Check command for PVE hosts via API")
+        p = ArgumentParser(description="Check command for PVE hosts via API")
 
         p.add_argument(
             "--version", help="Show version of check command", action="store_true", default=False
@@ -1797,29 +1805,17 @@ class CheckPVE:
             "task-queue",
             "certificate",
         ]:
-            p.print_usage()
-            message = f"{p.prog}: error: --mode {options.mode} requires node name (--node)"
-            self.output(CheckState.UNKNOWN, message)
-            raise SystemExit(2)
+            p.error(f"--mode {options.mode} requires node name (--node)")
 
         if (
             not options.vmid
             and not options.name
             and options.mode in ("vm", "vm_status", "vm-status")
         ):
-            p.print_usage()
-            message = (
-                f"{p.prog}: error: --mode {options.mode} requires either "
-                "vm name (--name) or id (--vmid)"
-            )
-            self.output(CheckState.UNKNOWN, message)
-            raise SystemExit(2)
+            p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
 
         if not options.name and options.mode == "storage":
-            p.print_usage()
-            message = f"{p.prog}: error: --mode {options.mode} requires storage name (--name)"
-            self.output(CheckState.UNKNOWN, message)
-            raise SystemExit(2)
+            p.error(f"--mode {options.mode} requires storage name (--name)")
 
         if options.threshold_warning and options.threshold_critical:
             lower_limit_modes = ["subscription", "certificate", "disk-health"]
