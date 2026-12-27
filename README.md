@@ -453,7 +453,7 @@ By default, a single failed task results in WARNING. Set limits for running and 
 WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_tasks=6;5.0;10.0 failed_tasks=0;3.0;5.0
 ```
 
-Only check tasks started within the last hour:
+By default, only the last 25 tasks of each node are checked. Check all tasks started within the last hour:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -c delta:3600
 OK - Cluster: 0 tasks running within the last 3600.0s|running_tasks=0;; failed_tasks=0;0;

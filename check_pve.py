@@ -933,22 +933,18 @@ class CheckPVE:
 
     def check_task_queue(self) -> None:
         """Check cluster task queue for running and failed tasks."""
-        url = self.get_url("cluster/tasks")
-        tasks = self.request(url)
-
-        # Filter by node if specified
-        if self.options.node is not None:
-            tasks = [t for t in tasks if t.get("node") == self.options.node]
-
-        # Filter by time window if set
         delta = self.threshold_critical("delta", use_default=False)
+        unreadable = []
         if delta is not None:
-            now = datetime.now(timezone.utc).timestamp()
-            tasks = [t for t in tasks if not delta.check(now - t.get("starttime", now))]
+            tasks, unreadable = self._get_task_history(delta, source="all")
+        else:
+            tasks = self.request(self.get_url("cluster/tasks"))
+            if self.options.node is not None:
+                tasks = [t for t in tasks if t.get("node") == self.options.node]
 
-        # Separate tasks by status
-        running_tasks = [t for t in tasks if "status" not in t]
-        completed_tasks = [t for t in tasks if "status" in t]
+        # Running tasks have no status in cluster/tasks and "RUNNING" in the task history
+        running_tasks = [t for t in tasks if t.get("status", "RUNNING") == "RUNNING"]
+        completed_tasks = [t for t in tasks if t.get("status", "RUNNING") != "RUNNING"]
         failed_tasks = [t for t in completed_tasks if self._is_task_failed(t["status"])]
 
         # Count tasks by type
@@ -1009,6 +1005,8 @@ class CheckPVE:
                     self.check_result = CheckState.WARNING
 
             self.add_perfdata(name, count, unit="", warning=warning, critical=critical)
+
+        self._report_unreadable_tasks(unreadable)
 
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
