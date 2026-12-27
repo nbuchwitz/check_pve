@@ -4,26 +4,26 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     cli_args = "-e endpoint -u user -p password -m version"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
     assert args.mode == "version"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " -V 123"))
+    args = parse_args(shlex.split(cli_args + " -V 123"))
     assert args.mode == "version" and args.min_version == "123"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " --min-version 123"))
+    args = parse_args(shlex.split(cli_args + " --min-version 123"))
     assert args.mode == "version" and args.min_version == "123"
 
     with pytest.raises(SystemExit):
-        args = pve_instance.parse_args(shlex.split(cli_args + " --V"))
+        args = parse_args(shlex.split(cli_args + " --V"))
 
     with pytest.raises(SystemExit):
-        args = pve_instance.parse_args(shlex.split(cli_args + " --min-version"))
+        args = parse_args(shlex.split(cli_args + " --min-version"))
 
 
 @pytest.mark.parametrize(
@@ -35,7 +35,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     ],
     ids=["version ok", "version too low", "empty response"],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_version(
     mock_request: MagicMock,
     pve_instance: CheckPVE,

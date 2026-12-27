@@ -3,13 +3,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 import shlex
 
-from check_pve import CheckPVE, CheckState
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     cli_args = "-e endpoint -u user -p password -m cluster"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
     assert args.mode == "cluster"
 
 
@@ -18,11 +18,11 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     [
         ([{"type": "cluster", "quorate": 1, "name": "pve-cluster"}], CheckState.OK),
         ([{"type": "cluster", "quorate": 0, "name": "pve-cluster"}], CheckState.CRITICAL),
-        ([], CheckState.UNKNOWN),
+        ([], CheckState.OK),
     ],
     ids=["healthy cluster", "no quorum", "no cluster config"],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_cluster_status(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -34,12 +34,12 @@ def test_check_cluster_status(
 
     pve_instance.check_cluster_status()
 
-    if expected_state == CheckState.OK:
-        expected_message = f"Cluster '{mock_response[0]['name']}' is healthy"
-    elif expected_state == CheckState.CRITICAL:
-        expected_message = "Cluster is unhealthy - no quorum"
-    else:
+    if not mock_response:
         expected_message = "No cluster configuration found"
+    elif expected_state == CheckState.OK:
+        expected_message = f"Cluster '{mock_response[0]['name']}' is healthy"
+    else:
+        expected_message = "Cluster is unhealthy - no quorum"
 
     assert expected_message in pve_instance.check_message
     assert pve_instance.check_result == expected_state

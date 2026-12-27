@@ -6,14 +6,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from check_pve import CheckPVE, CheckState
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     """Accept the Ceph health check mode."""
     cli_args = "-e endpoint -u user -p password -m ceph-health"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
 
     assert args.mode == "ceph-health"
 
@@ -28,7 +28,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
     ],
 )
 @pytest.mark.parametrize("checks", [None, {}, {"OSDMAP_FLAGS": {"summary": {}}}])
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_ceph_health_without_messages(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -57,7 +57,7 @@ def test_check_ceph_health_without_messages(
         ("HEALTH_ERR", CheckState.CRITICAL, "Ceph Cluster is in critical state"),
     ],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_ceph_health_with_messages(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -95,7 +95,7 @@ def test_check_ceph_health_with_messages(
 
 
 @pytest.mark.parametrize("mock_response", [{}, {"health": {}}, {"health": {"checks": {}}}])
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_ceph_health_missing_status(
     mock_request: MagicMock, pve_instance: CheckPVE, mock_response: dict
 ) -> None:

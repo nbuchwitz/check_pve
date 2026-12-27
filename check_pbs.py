@@ -26,11 +26,10 @@
 import sys
 
 try:
-    from check_pve import CheckPVE, main
+    from check_pve import main
 except ImportError as e:
     print(f"UNKNOWN - Missing python module: {str(e)}")
     sys.exit(3)
 
 if __name__ == "__main__":
-    CheckPVE.default_product = "pbs"
-    main()
+    main("pbs")

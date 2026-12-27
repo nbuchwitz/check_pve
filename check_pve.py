@@ -43,8 +43,20 @@ except ImportError as e:
     print(f"UNKNOWN - Missing python module: {str(e)}")
     sys.exit(3)
 
+VERSION = "2.0.0"
+
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
+
+UNIT_SCALE = {
+    "GB": 10**9,
+    "MB": 10**6,
+    "KB": 10**3,
+    "GiB": 2**30,
+    "MiB": 2**20,
+    "KiB": 2**10,
+    "B": 1,
+}
 
 
 def compare_thresholds(
@@ -67,6 +79,16 @@ class CheckState(Enum):
     WARNING = 1
     CRITICAL = 2
     UNKNOWN = 3
+
+    def get_severity(self) -> int:
+        """Get the order of states, so that UNKNOWN does not hide a problem."""
+        return ("OK", "UNKNOWN", "WARNING", "CRITICAL").index(self.name)
+
+
+def exit_with_state(state: CheckState, message: str) -> None:
+    """Print message and exit with the code of the state."""
+    print(f"{state.name} - {message}")
+    sys.exit(state.value)
 
 
 class CheckThreshold:
@@ -124,7 +146,7 @@ class CheckThreshold:
 class RequestError(Exception):
     """Exception for request related errors."""
 
-    def __init__(self, message: str, rc: int) -> None:
+    def __init__(self, message: str, rc: int = 0) -> None:
         self.message = message
         self.rc = rc
 
@@ -167,6 +189,122 @@ PBS = Product(
     basic_privileges=(("/", "Sys.Audit"), ("/datastore", "Datastore.Audit")),
 )
 PRODUCTS = {"pve": PVE, "pbs": PBS}
+
+
+class ProxmoxAPI:
+    """Client for the API of Proxmox VE and Proxmox Backup Server."""
+
+    def __init__(self, options: argparse.Namespace) -> None:
+        self.options = options
+        self.product = PRODUCTS[options.product]
+        self.headers = {}
+        self.cookies = {}
+
+    def login(self) -> None:
+        """Log in with the password or use the API token."""
+        options = self.options
+        if options.api_token_file is not None:
+            options.api_token = self._get_file_line(options.api_token_file)
+        if options.api_password_file is not None:
+            options.api_password = self._get_file_line(options.api_password_file)
+
+        if options.api_password is not None:
+            data = {"username": options.api_user, "password": options.api_password}
+            ticket = self._request(requests.post, "access/ticket", data=data, timeout=5)["ticket"]
+            self.cookies[f"{self.product.short}AuthCookie"] = ticket
+        elif options.api_token is not None:
+            secret = options.api_token.replace("=", self.product.token_separator, 1)
+            token = f"{options.api_user}!{secret}"
+            self.headers["Authorization"] = f"{self.product.short}APIToken={token}"
+
+    @staticmethod
+    def _get_file_line(filename: str) -> str:
+        """Read the first line of a file and return it without the newline."""
+        with open(filename) as file:
+            return file.readline().strip()
+
+    def get(
+        self, path: str, params: Optional[Dict] = None, timeout: int = CHECK_API_TIMEOUT
+    ) -> Union[Dict, List]:
+        """Get data from the API.
+
+        Catch RequestError if the check already has other results. Stop after a NoResponseError,
+        as more timeouts could exceed the time limit of the monitoring system.
+        """
+        return self._request(requests.get, path, params=params, timeout=timeout)
+
+    def _request(
+        self, send: Callable, path: str, **kwargs: Union[Dict, int, None]
+    ) -> Union[Dict, List]:
+        try:
+            response = send(
+                f"https://{self.options.api_endpoint}:{self.options.api_port}/api2/json/{path}",
+                verify=not self.options.api_insecure,
+                cookies=self.cookies,
+                headers=self.headers,
+                **kwargs,
+            )
+        except requests.exceptions.RequestException as e:
+            raise NoResponseError(self._get_connection_error(e)) from e
+
+        if response.ok:
+            try:
+                result = response.json()["data"]
+            except (ValueError, KeyError, TypeError) as e:
+                raise NoResponseError("API returned an invalid response") from e
+
+            if result is None:
+                raise RequestError("API returned no data")
+            return result
+
+        message = "Could not fetch data from API: "
+        if response.status_code == 401:
+            message += "Invalid username, password or API token"
+        elif response.status_code == 403:
+            message += (
+                "Access denied. Please check if API user has sufficient permissions / "
+                "the correct role has been assigned."
+            )
+        else:
+            message += f"HTTP error code was {response.status_code}"
+            if response.reason:
+                message += f" ({response.reason.strip()})"
+
+        raise RequestError(message, response.status_code)
+
+    def _get_connection_error(self, error: requests.exceptions.RequestException) -> str:
+        """Get the message for a failed connection."""
+        exceptions = requests.exceptions
+        if isinstance(error, exceptions.ReadTimeout):
+            return f"{self.product.short} API did not respond in time"
+
+        # Some versions of Python and requests only have the reason in the text
+        text = str(error).lower()
+        reason = str(error)
+        if isinstance(error, exceptions.ConnectTimeout):
+            reason = "Connection timeout"
+        elif isinstance(error, exceptions.ProxyError):
+            reason = "Proxy connection failed"
+        elif (
+            isinstance(error, exceptions.SSLError)
+            or "certificate verify failed" in text
+            or ("ssl" in text and "certificate" in text)
+        ):
+            reason = "Certificate validation failed"
+        elif any(
+            part in text
+            for part in (
+                "name or service not known",
+                "name resolution",
+                "failed to resolve",
+                "gaierror",
+            )
+        ):
+            reason = "Failed to resolve hostname"
+        elif "connection refused" in text:
+            reason = "Connection refused"
+
+        return f"Could not connect to {self.product.short} API: {reason}"
 
 
 class Privilege(NamedTuple):
@@ -266,173 +404,40 @@ class ArgumentParser(argparse.ArgumentParser):
 
     def error(self, message: str) -> None:
         """Exit with UNKNOWN instead of 2 (CRITICAL)."""
-        CheckPVE.output(CheckState.UNKNOWN, message)
+        exit_with_state(CheckState.UNKNOWN, message)
 
 
 class CheckPVE:
     """Check command for Proxmox VE and Proxmox Backup Server."""
 
-    # Changed by check_pbs.py
-    default_product = "pve"
-    product = PVE
-    VERSION = "2.0.0"
-    API_URL = "https://{hostname}:{port}/api2/json/{command}"
-    UNIT_SCALE = {
-        "GB": 10**9,
-        "MB": 10**6,
-        "KB": 10**3,
-        "GiB": 2**30,
-        "MiB": 2**20,
-        "KiB": 2**10,
-        "B": 1,
-    }
+    def __init__(self, options: argparse.Namespace, api: ProxmoxAPI) -> None:
+        self.options = options
+        self.api = api
+        self.product = api.product
+        self.perfdata = []
+        self.check_result = CheckState.OK
+        self.check_message = ""
 
-    def check_output(self) -> None:
-        """Print check command output with perfdata and return code."""
-        message = self.check_message
-        if self.perfdata:
-            message += self.get_perfdata()
-
-        self.output(self.check_result, message)
-
-    @staticmethod
-    def output(rc: CheckState, message: str) -> None:
-        """Print message to stdout and exit with given return code."""
-        prefix = rc.name
-        print(f"{prefix} - {message}")
-        sys.exit(rc.value)
-
-    def get_url(self, command: str) -> str:
-        """Get API url for specific command."""
-        return self.API_URL.format(
-            hostname=self.options.api_endpoint, command=command, port=self.options.api_port
-        )
-
-    def get_file_line(self, filename: str) -> str:
-        """Read the first line of a file and return it without the newline."""
-        return open(filename, "r").readline().strip()
-
-    def request(self, url: str, method: str = "get", **kwargs: Dict) -> Union[Dict, None]:
-        """Execute request against the API and return json data."""
-        response = None
+    def run(self) -> None:
+        """Run the check or the test of the setup and exit."""
         try:
-            if method == "post":
-                response = requests.post(
-                    url,
-                    verify=not self.options.api_insecure,
-                    data=kwargs.get("data", None),
-                    timeout=5,
-                )
-            elif method == "get":
-                try:
-                    response = requests.get(
-                        url,
-                        verify=not self.options.api_insecure,
-                        cookies=self.__cookies,
-                        headers=self.__headers,
-                        params=kwargs.get("params", None),
-                        timeout=kwargs.get("timeout", CHECK_API_TIMEOUT),
-                    )
-                except requests.exceptions.RequestException as e:
-                    if kwargs.get("raise_no_response", False):
-                        raise NoResponseError(str(e), 0) from e
-                    raise
-            else:
-                self.output(CheckState.CRITICAL, f"Unsupport request method: {method}")
-        except requests.exceptions.ConnectTimeout:
-            self.output(
-                CheckState.UNKNOWN,
-                f"Could not connect to {self.product.short} API: Connection timeout",
-            )
-            return None
-        except requests.exceptions.ReadTimeout:
-            self.output(CheckState.UNKNOWN, f"{self.product.short} API did not respond in time")
-            return None
-        except requests.exceptions.SSLError:
-            self.output(
-                CheckState.UNKNOWN,
-                f"Could not connect to {self.product.short} API: Certificate validation failed",
-            )
-            return None
-        except requests.exceptions.ProxyError:
-            self.output(
-                CheckState.UNKNOWN,
-                f"Could not connect to {self.product.short} API: Proxy connection failed",
-            )
-            return None
-        except requests.exceptions.ConnectionError as e:
-            # Older Python / requests combinations may wrap SSL certificate
-            # validation failures in ConnectionError instead of SSLError; inspect
-            # the exception text to determine the real reason.
-            msg = str(e).lower()
-            if "certificate verify failed" in msg or "ssl" in msg and "certificate" in msg:
-                self.output(
-                    CheckState.UNKNOWN,
-                    f"Could not connect to {self.product.short} API: Certificate validation failed",
-                )
-            elif (
-                "name or service not known" in msg
-                or "name resolution" in msg
-                or "failed to resolve" in msg
-                or "gaierror" in msg
-            ):
-                self.output(
-                    CheckState.UNKNOWN,
-                    f"Could not connect to {self.product.short} API: Failed to resolve hostname",
-                )
-            elif "connection refused" in msg:
-                self.output(
-                    CheckState.UNKNOWN,
-                    f"Could not connect to {self.product.short} API: Connection refused",
-                )
-            else:
-                # Fallback to showing the underlying exception message for clarity
-                self.output(
-                    CheckState.UNKNOWN, f"Could not connect to {self.product.short} API: {str(e)}"
-                )
-            return None
+            self.api.login()
+            if self.options.check_setup:
+                sys.exit(0 if self.check_setup() else 1)
 
-        if response.ok:
-            try:
-                data = response.json()["data"]
-            except (ValueError, KeyError, TypeError) as e:
-                if kwargs.get("raise_no_response", False):
-                    raise NoResponseError(str(e), 0) from e
-                raise
+            CHECK_MODES[self.product][self.options.mode].check(self)
+        except RequestError as e:
+            if self.options.check_setup:
+                self._print_setup_error(e.message)
+                sys.exit(1)
+            exit_with_state(CheckState.UNKNOWN, e.message)
 
-            if data is None and kwargs.get("raise_error", False):
-                raise RequestError("API returned no data", 0)
-            return data
-
-        message = "Could not fetch data from API: "
-        if response.status_code == 401:
-            message += "Invalid username, password or API token"
-        elif response.status_code == 403:
-            message += (
-                "Access denied. Please check if API user has sufficient permissions / "
-                "the correct role has been assigned."
-            )
-        else:
-            message += f"HTTP error code was {response.status_code}"
-            if response.reason:
-                message += f" ({response.reason.strip()})"
-
-        if kwargs.get("raise_error", False):
-            raise RequestError(message, response.status_code)
-
-        self.output(CheckState.UNKNOWN, message)
-
-    def get_ticket(self) -> str:
-        """Perform login and fetch ticket for further API calls."""
-        url = self.get_url("access/ticket")
-        data = {"username": self.options.api_user, "password": self.options.api_password}
-        result = self.request(url, "post", data=data)
-
-        return result["ticket"]
+        perfdata = f"|{' '.join(self.perfdata)}" if self.perfdata else ""
+        exit_with_state(self.check_result, self.check_message + perfdata)
 
     def _check_node_status(self, key: str, message: str, metric: str = "usage") -> None:
         """Check a value from the status of the node."""
-        data = self.request(self.get_url(f"nodes/{self.options.node}/status"))
+        data = self.api.get(f"nodes/{self.options.node}/status")
         self._check_usage(data[key], message, metric)
 
     def _check_usage(self, result: Union[Dict, float], message: str, metric: str = "usage") -> None:
@@ -531,7 +536,7 @@ class CheckPVE:
 
     def _get_guests(self) -> List[Dict]:
         """Get all virtual machines and containers of the cluster."""
-        return self.request(self.get_url("cluster/resources"), params={"type": "vm"})
+        return self.api.get("cluster/resources", params={"type": "vm"})
 
     def _is_guest_selected(self, guest: Dict) -> bool:
         """Check if a guest is selected with --name or --vmid, or if none is given."""
@@ -540,11 +545,7 @@ class CheckPVE:
 
     def _get_nodes(self) -> Dict[str, Optional[str]]:
         """Get the names of all nodes of the cluster and their status."""
-        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
-        if resources is None:
-            self.output(CheckState.UNKNOWN, "Could not fetch cluster resources from API")
-            return {}
-
+        resources = self.api.get("cluster/resources", params={"type": "node"})
         return {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
 
     @check_mode("disk-health", products=(PVE, PBS), lower_limits=True, metrics=("wearout_<disk>",))
@@ -554,14 +555,12 @@ class CheckPVE:
         Disks can be excluded from the check by device name or serial number.
         Thresholds are lower limits for the remaining SSD lifetime in percent.
         """
-        url = self.get_url(f"nodes/{self.options.node}/disks")
-
         ignore_disks = {entry.strip().lower() for entry in self.options.ignore_disks}
 
         failed = []
         unknown = []
         worn = []
-        disks = self.request(url + "/list")
+        disks = self.api.get(f"nodes/{self.options.node}/disks/list")
         for disk in disks:
             name = disk["devpath"].replace("/dev/", "")
             serial = disk.get("serial", "") or ""
@@ -609,12 +608,8 @@ class CheckPVE:
     @check_mode("replication")
     def check_replication(self) -> None:
         """Check replication status for either all or one specific vm / container."""
-        url = self.get_url(f"nodes/{self.options.node}/replication")
-
-        if self.options.vmid:
-            data = self.request(url, params={"guest": self.options.vmid})
-        else:
-            data = self.request(url)
+        params = {"guest": self.options.vmid} if self.options.vmid else None
+        data = self.api.get(f"nodes/{self.options.node}/replication", params=params)
 
         failed_jobs = []  # format: [{guest: str, fail_count: int, error: str}]
         performance_data = []
@@ -661,8 +656,7 @@ class CheckPVE:
     @check_mode("services", products=(PVE, PBS))
     def check_services(self) -> None:
         """Check state of core services on Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/services")
-        data = self.request(url)
+        data = self.api.get(f"nodes/{self.options.node}/services")
 
         failed = {}
         for service in data:
@@ -712,8 +706,7 @@ class CheckPVE:
     @check_mode("subscription", products=(PVE, PBS), lower_limits=True)
     def check_subscription(self) -> None:
         """Check subscription status on Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/subscription")
-        data = self.request(url)
+        data = self.api.get(f"nodes/{self.options.node}/subscription")
 
         # https://pve.proxmox.com/pve-docs/api-viewer/#/nodes/{node}/subscription
         status = data["status"].lower()
@@ -743,8 +736,8 @@ class CheckPVE:
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
-        url = self.get_url(f"nodes/{self.options.node}/apt/update")
-        count = len(self.request(url))
+        updates = self.api.get(f"nodes/{self.options.node}/apt/update")
+        count = len(updates)
 
         if count:
             self.check_result = CheckState.WARNING
@@ -761,8 +754,7 @@ class CheckPVE:
     @check_mode("cluster", needs_node=False)
     def check_cluster_status(self) -> None:
         """Check if cluster is operational."""
-        url = self.get_url("cluster/status")
-        data = self.request(url)
+        data = self.api.get("cluster/status")
 
         nodes = {}
         quorate = None
@@ -798,7 +790,7 @@ class CheckPVE:
     @check_mode("qdevice", needs_node=False)
     def check_qdevice(self) -> None:
         """Check if the node of the API endpoint is connected to the QDevice."""
-        data = self.request(self.get_url("cluster/config/qdevice"))
+        data = self.api.get("cluster/config/qdevice")
 
         if not data:
             self.check_result = CheckState.CRITICAL
@@ -816,7 +808,7 @@ class CheckPVE:
 
     def _get_zfs_pools(self) -> List[Dict]:
         """Get all ZFS pools of the node, or only the one given with --name."""
-        pools = self.request(self.get_url(f"nodes/{self.options.node}/disks/zfs"))
+        pools = self.api.get(f"nodes/{self.options.node}/disks/zfs")
         return [pool for pool in pools if self.options.name in (None, pool["name"])]
 
     @check_mode("zfs-fragmentation", products=(PVE, PBS), metrics=("fragmentation_<pool>",))
@@ -850,7 +842,7 @@ class CheckPVE:
             self.check_message = f"Fragmentation of ZFS pool '{name}' is "
             self.check_message += f"above thresholds: {above[0][1]['frag']} %" if above else "OK"
         elif above:
-            above.sort(key=lambda entry: self._get_severity(entry[0]), reverse=True)
+            above.sort(key=lambda entry: entry[0].get_severity(), reverse=True)
             self.check_message = (
                 f"{len(above)} of {len(pools)} ZFS pools are above fragmentation thresholds:\n"
             )
@@ -892,9 +884,8 @@ class CheckPVE:
             if datetime.now().timestamp() > deadline:
                 return
 
-            url = self.get_url(f"nodes/{self.options.node}/disks/zfs/{name}")
             try:
-                data = self.request(url, raise_error=True, raise_no_response=True, timeout=5)
+                data = self.api.get(f"nodes/{self.options.node}/disks/zfs/{name}", timeout=5)
             except NoResponseError:
                 return
             except RequestError:
@@ -906,8 +897,7 @@ class CheckPVE:
     @check_mode("ceph-health", needs_node=False)
     def check_ceph_health(self) -> None:
         """Check health of CEPH cluster."""
-        url = self.get_url("cluster/ceph/status")
-        data = self.request(url)
+        data = self.api.get("cluster/ceph/status")
         ceph_health = data.get("health", {})
 
         if "status" not in ceph_health:
@@ -934,8 +924,11 @@ class CheckPVE:
         # The API omits bridges without permission
         if any(iface.get("type") in ("bridge", "OVSBridge") for iface in ifaces):
             return ""
-        if self._has_privilege("/sdn/zones/localnetwork", "SDN.Audit", "SDN.Use"):
-            return ""
+        try:
+            if self._has_privilege("/sdn/zones/localnetwork", "SDN.Audit", "SDN.Use"):
+                return ""
+        except RequestError:
+            return "\nCould not check the 'SDN.Audit' permission, which is needed for bridges"
 
         return "\nBridges can not be checked without the 'SDN.Audit' permission"
 
@@ -950,8 +943,7 @@ class CheckPVE:
     def check_network_status(self) -> None:
         """Check network interface status and bond health."""
         name = self.options.name
-        url = self.get_url(f"nodes/{self.options.node}/network")
-        data = self.request(url)
+        data = self.api.get(f"nodes/{self.options.node}/network")
 
         if not data:
             self.check_result = CheckState.UNKNOWN
@@ -1054,7 +1046,7 @@ class CheckPVE:
         if delta is not None:
             tasks, unreadable = self._get_task_history(delta, source="all")
         else:
-            tasks = self.request(self.get_url("cluster/tasks"))
+            tasks = self.api.get("cluster/tasks")
             if self.options.node is not None:
                 tasks = [t for t in tasks if t.get("node") == self.options.node]
 
@@ -1141,8 +1133,15 @@ class CheckPVE:
         self.check_result = CheckState.OK
         days_left = {}
         unreadable = []
-        for node in nodes:
-            cert = self._get_node_certificate(node)
+        for index, node in enumerate(nodes):
+            try:
+                cert = self._get_node_certificate(node)
+            except NoResponseError:
+                unreadable += nodes[index:]
+                break
+            except RequestError:
+                cert = None
+
             if not cert or not cert.get("notafter"):
                 unreadable.append(node)
                 continue
@@ -1193,13 +1192,9 @@ class CheckPVE:
             )
 
     def _get_node_certificate(self, node: str) -> Optional[Dict]:
-        """Get the certificate used by the API of a node, or None if it can not be read."""
-        try:
-            certs = self.request(self.get_url(f"nodes/{node}/certificates/info"), raise_error=True)
-        except RequestError:
-            return None
-
-        by_name = {cert.get("filename"): cert for cert in certs or []}
+        """Get the certificate used by the API of a node."""
+        certs = self.api.get(f"nodes/{node}/certificates/info")
+        by_name = {cert.get("filename"): cert for cert in certs}
         # A custom certificate is used instead of the default one
         return by_name.get("pveproxy-ssl.pem") or by_name.get("pve-ssl.pem")
 
@@ -1207,8 +1202,7 @@ class CheckPVE:
     def check_storage(self) -> None:
         """Check if storage exists and return usage."""
         name = self.options.name
-        url = self.get_url(f"nodes/{self.options.node}/storage")
-        data = self.request(url)
+        data = self.api.get(f"nodes/{self.options.node}/storage")
 
         storage = next((s for s in data if s["storage"] == name), None)
         if storage is None:
@@ -1225,7 +1219,7 @@ class CheckPVE:
 
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
-        permissions = self.request(self.get_url("access/permissions"), params={"path": path})
+        permissions = self.api.get("access/permissions", params={"path": path})
         return any((permissions.get(path) or {}).get(p) is not None for p in privileges)
 
     @staticmethod
@@ -1240,8 +1234,8 @@ class CheckPVE:
         if details:
             print(f"{'':<8} {details}")
 
-    def _setup_failed(self, _: CheckState, message: str) -> None:
-        """Print a failed setup step with a hint and exit with 1."""
+    def _print_setup_error(self, message: str) -> None:
+        """Print an error with a hint."""
         hints = {
             "Failed to resolve": "Check --api-endpoint and the DNS server",
             "Connection": "Check --api-endpoint, --api-port and the firewall",
@@ -1252,11 +1246,10 @@ class CheckPVE:
         }
         hint = next((hint for text, hint in hints.items() if text in message), "")
         self._print_setup_step("FAILED", message, hint)
-        sys.exit(1)
 
-    def check_setup(self) -> None:
-        """Test connection, login, nodes and privileges and exit with 1 if anything failed."""
-        product_version = self.request(self.get_url("version"))["version"]
+    def check_setup(self) -> bool:
+        """Test connection, login, nodes and privileges and return False if anything failed."""
+        product_version = self.api.get("version")["version"]
         self._print_setup_step("OK", f"Connected to {self.options.api_endpoint}")
         if self.options.api_insecure:
             self._print_setup_step("WARNING", "Certificate is not verified (--insecure)")
@@ -1267,11 +1260,14 @@ class CheckPVE:
 
         nodes_ok = self.product is not PVE or self._check_setup_nodes()
         privileges_ok = self._check_privileges(product_version)
-        sys.exit(0 if nodes_ok and privileges_ok else 1)
+        return nodes_ok and privileges_ok
 
     def _check_setup_nodes(self) -> bool:
         """Print the nodes of the cluster and return False if the given one is not available."""
         nodes = self._get_nodes()
+        if not nodes:
+            raise RequestError("No nodes found in cluster")
+
         node_ok = not self.options.node or nodes.get(self.options.node) == "online"
         available = ", ".join(sorted(nodes))
         if node_ok:
@@ -1365,12 +1361,11 @@ class CheckPVE:
         """Check availability and usage of datastores."""
         name = self.options.name
         maintenance = {
-            store["store"]: store.get("maintenance")
-            for store in self.request(self.get_url("admin/datastore"))
+            store["store"]: store.get("maintenance") for store in self.api.get("admin/datastore")
         }
         stores = [
             store
-            for store in self.request(self.get_url("status/datastore-usage"))
+            for store in self.api.get("status/datastore-usage")
             if self._is_store_selected(store["store"])
         ]
         if not stores:
@@ -1398,13 +1393,6 @@ class CheckPVE:
         else:
             self.check_message = f"All {len(stores)} datastores are OK:\n"
         self.check_message += "\n".join(f"- {store}: {details}" for store, details in lines)
-
-    @staticmethod
-    def _get_severity(state: CheckState) -> int:
-        """Get the order of states, so that UNKNOWN does not hide a problem."""
-        return (CheckState.OK, CheckState.UNKNOWN, CheckState.WARNING, CheckState.CRITICAL).index(
-            state
-        )
 
     def _check_single_datastore(
         self, store: Dict, maintenance: Optional[str]
@@ -1457,7 +1445,7 @@ class CheckPVE:
                 for get in (self.threshold_warning, self.threshold_critical)
             )
             metric_state = self.get_state(value, warning, None if maintenance else critical, lower)
-            state = max(state, metric_state, key=self._get_severity)
+            state = max(state, metric_state, key=CheckState.get_severity)
 
             self.add_perfdata(
                 metric if self.options.name else f"{metric}_{name}",
@@ -1480,13 +1468,23 @@ class CheckPVE:
         """Check the last run of all jobs."""
         count = 0
         failed = []
+        unreadable = []
         for job_type, path, params in (
             ("Garbage collection", "gc", {}),
             ("Prune", "prune", {}),
             ("Verify", "verify", {}),
             ("Sync", "sync", {"sync-direction": "all"}),
         ):
-            for job in self.request(self.get_url(f"admin/{path}"), params=params):
+            try:
+                jobs = self.api.get(f"admin/{path}", params=params)
+            except NoResponseError:
+                unreadable.append(f"{job_type} (no response, remaining jobs skipped)")
+                break
+            except RequestError:
+                unreadable.append(job_type)
+                continue
+
+            for job in jobs:
                 if not self._is_store_selected(job["store"]):
                     continue
 
@@ -1501,7 +1499,7 @@ class CheckPVE:
                         CheckState.WARNING if state == "unknown" else CheckState.CRITICAL
                     )
 
-        if not count:
+        if not count and not unreadable:
             self.check_result = CheckState.UNKNOWN
             self.check_message = (
                 "No jobs found. Check if the API user has the 'Datastore.Audit' privilege"
@@ -1513,14 +1511,17 @@ class CheckPVE:
             self.check_message += "\n".join(failed)
         else:
             self.check_message = f"No failed jobs, {count} checked"
+        if unreadable:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message += f"\nCould not read: {', '.join(unreadable)}"
         self.add_perfdata("failed_jobs", len(failed), unit="", max=count)
 
     @check_mode("backup", products=(PBS,), metrics=("delta",))
     def check_pbs_backup(self) -> None:
         """Check for failed backup tasks."""
         delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
-        tasks = self.request(
-            self.get_url(f"nodes/{self.options.node}/tasks"),
+        tasks = self.api.get(
+            f"nodes/{self.options.node}/tasks",
             params={
                 "since": int(datetime.now().timestamp() - delta.value),
                 "typefilter": "backup",
@@ -1560,14 +1561,14 @@ class CheckPVE:
         ages = {}
         unfinished = []
         unreadable = []
-        for datastore in self.request(self.get_url("admin/datastore")):
+        for datastore in self.api.get("admin/datastore"):
             store = datastore["store"]
             if not self._is_store_selected(store):
                 continue
 
-            url = self.get_url(f"admin/datastore/{store}")
+            path = f"admin/datastore/{store}"
             try:
-                data = self.request(f"{url}/namespace", raise_error=True, raise_no_response=True)
+                data = self.api.get(f"{path}/namespace")
                 namespaces = [namespace["ns"] for namespace in data]
             except RequestError:
                 unreadable.append(store)
@@ -1576,11 +1577,8 @@ class CheckPVE:
             for ns in namespaces:
                 prefix = f"{store}:{ns}/" if ns else f"{store}:"
                 try:
-                    groups = self.request(
-                        f"{url}/groups", params={"ns": ns}, raise_error=True, raise_no_response=True
-                    )
+                    groups = self.api.get(f"{path}/groups", params={"ns": ns})
                 except NoResponseError:
-                    # More timeouts could exceed the time limit of the monitoring system
                     unreadable.append(
                         f"{prefix.rstrip(':/')} (no response, rest of the datastore skipped)"
                     )
@@ -1650,8 +1648,7 @@ class CheckPVE:
     @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
         """Check version of the product."""
-        url = self.get_url("version")
-        data = self.request(url)
+        data = self.api.get("version")
 
         # Handle empty or malformed responses gracefully
         if not data or "version" not in data or not data.get("version"):
@@ -1684,11 +1681,15 @@ class CheckPVE:
 
         try:
             try:
-                url = self.get_url("pools")
-                data = self.request(url, params={"poolid": pool}, raise_error=True)[0]
+                pools = self.api.get("pools", params={"poolid": pool})
+                if not pools:
+                    raise RequestError("Pool not found")
+                data = pools[0]
+            except NoResponseError:
+                raise
             except RequestError:
                 # Proxmox VE < 8.1
-                data = self.request(self.get_url(f"pools/{pool}"), raise_error=True)
+                data = self.api.get(f"pools/{pool}")
 
             for member in data.get("members", []):
                 # Pools can also contain storages
@@ -1710,23 +1711,25 @@ class CheckPVE:
         status = self._get_nodes()
         nodes = [self.options.node] if self.options.node else list(status)
         if not nodes:
-            self.output(CheckState.UNKNOWN, "No nodes found in cluster")
+            raise RequestError("No nodes found in cluster")
 
         since = int(datetime.now(timezone.utc).timestamp() - delta.value)
         tasks = []
         unreadable = []
-        for node in nodes:
+        for index, node in enumerate(nodes):
             if status.get(node) == "offline":
                 unreadable.append(node)
                 continue
 
             try:
-                tasks += self.request(
-                    self.get_url(f"nodes/{node}/tasks"),
+                tasks += self.api.get(
+                    f"nodes/{node}/tasks",
                     # The default limit is 50
                     params={"since": since, "limit": 1000000, **params},
-                    raise_error=True,
                 )
+            except NoResponseError:
+                unreadable += nodes[index:]
+                break
             except RequestError:
                 unreadable.append(node)
 
@@ -1758,8 +1761,12 @@ class CheckPVE:
         self._report_unreadable_tasks(unreadable)
 
         if not self.options.ignore_no_backup:
-            nbu_url = self.get_url("cluster/backup-info/not-backed-up")
-            not_backed_up = self.request(nbu_url)
+            try:
+                not_backed_up = self.api.get("cluster/backup-info/not-backed-up")
+            except RequestError as e:
+                self.raise_result(CheckState.UNKNOWN)
+                self.check_message += f"\nCould not check for guests without backup: {e.message}"
+                return
 
             if len(not_backed_up) > 0:
                 guest_ids = []
@@ -1810,11 +1817,9 @@ class CheckPVE:
             if node in unreachable_nodes:
                 continue
 
-            url = self.get_url(f"nodes/{node}/{vm['type']}/{vm_id}/snapshot")
             try:
-                snapshots = self.request(url, raise_error=True, raise_no_response=True)
+                snapshots = self.api.get(f"nodes/{node}/{vm['type']}/{vm_id}/snapshot")
             except NoResponseError:
-                # More timeouts could exceed the time limit of the monitoring system
                 unreadable.append(f"{vm_id} (no response, remaining guests skipped)")
                 break
             except RequestError as e:
@@ -1856,7 +1861,7 @@ class CheckPVE:
 
         guest = f" of '{idx}'" if idx else ""
         if outdated:
-            outdated.sort(key=lambda entry: self._get_severity(entry[0]), reverse=True)
+            outdated.sort(key=lambda entry: entry[0].get_severity(), reverse=True)
             self.check_message = f"Age of snapshots{guest} is above thresholds"
             for state, details in outdated:
                 self.check_message += f"\n{details} is {state.name}"
@@ -1918,12 +1923,12 @@ class CheckPVE:
 
     def raise_result(self, state: CheckState) -> None:
         """Set the result, unless it already is a more severe one."""
-        self.check_result = max(self.check_result, state, key=self._get_severity)
+        self.check_result = max(self.check_result, state, key=CheckState.get_severity)
 
     def scale_value(self, value: Union[int, float]) -> float:
         """Scale value according to unit."""
-        if self.options.unit in self.UNIT_SCALE:
-            return value / self.UNIT_SCALE[self.options.unit]
+        if self.options.unit in UNIT_SCALE:
+            return value / UNIT_SCALE[self.options.unit]
 
         raise ValueError("wrong unit")
 
@@ -1980,401 +1985,351 @@ class CheckPVE:
 
         self.perfdata.append(perfdata)
 
-    def get_perfdata(self) -> str:
-        """Get perfdata string."""
-        perfdata = ""
 
-        if self.perfdata:
-            perfdata = "|"
-            perfdata += " ".join(self.perfdata)
+def vm_status_type(value: str) -> List[str]:
+    """Get the list of statuses from the comma separated option value."""
+    statuses = [status.strip().lower() for status in value.split(",")]
+    if "" in statuses:
+        raise argparse.ArgumentTypeError(f"empty status in '{value}'")
 
-        return perfdata
+    return statuses
 
-    def check(self) -> None:
-        """Execute the real check command."""
-        if self.options.check_setup:
-            self.check_setup()
 
-        self.check_result = CheckState.OK
+def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
+    """Add the options which only apply to modes of Proxmox VE."""
+    check_opts.add_argument(
+        "--vmid", dest="vmid", type=int, help="ID of virtual machine or container"
+    )
 
-        CHECK_MODES[self.product][self.options.mode].check(self)
+    check_opts.add_argument(
+        "--expected-vm-status",
+        metavar="STATUS",
+        type=vm_status_type,
+        help="Expected VM status, e.g. running (default), stopped, paused or prelaunch. "
+        "Separate several accepted ones with a comma",
+    )
 
-        self.check_output()
+    check_opts.add_argument(
+        "--ignore-vmid",
+        dest="ignore_vmids",
+        metavar="VMID",
+        action="append",
+        help="Ignore VM with vmid in checks",
+        default=[],
+        type=int,
+    )
 
-    def parse_args(self, argv: Optional[List[str]] = None) -> argparse.Namespace:
-        """Parse CLI arguments.
+    check_opts.add_argument(
+        "--ignore-vm-status",
+        dest="ignore_vm_status",
+        action="store_true",
+        help="Ignore VM status in checks",
+        default=False,
+    )
 
-        Accept an optional argv list for testing convenience and return the parsed
-        options namespace.
-        """
-        # The product decides which modes and options are available
-        product_parser = ArgumentParser(add_help=False)
-        product_parser.add_argument("--product", default=self.default_product)
-        product_args = product_parser.parse_known_args(argv)[0]
-        self.product = PRODUCTS.get(product_args.product, PVE)
-        short = self.product.short
-        modes = CHECK_MODES[self.product]
+    check_opts.add_argument(
+        "--ignore-pools",
+        dest="ignore_pools",
+        action="append",
+        metavar="NAME",
+        help="Ignore VMs and containers in pool(s) NAME in checks",
+        default=[],
+    )
 
-        p = ArgumentParser(description=f"Check command for {self.product.name} via API")
+    check_opts.add_argument(
+        "--ignore-no-backup",
+        dest="ignore_no_backup",
+        action="store_true",
+        help="Ignore not backed up VMs in backup check",
+        default=False,
+    )
 
-        p.add_argument(
-            "--version", help="Show version of check command", action="store_true", default=False
-        )
+    check_opts.add_argument(
+        "--ignore-interface",
+        dest="ignore_interfaces",
+        action="append",
+        metavar="NAME",
+        help="Ignore network interface NAME in network status check",
+        default=[],
+    )
 
-        p.add_argument(
-            "--product",
-            choices=PRODUCTS,
-            default=self.default_product,
-            help="Proxmox VE (pve) or Proxmox Backup Server (pbs). The available modes and options "
-            "depend on it, see --product pbs --help (default: %(default)s)",
-        )
 
-        api_opts = p.add_argument_group("API Options")
+def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
+    """Exit with an error if options are missing or do not fit to the mode."""
+    missing = []
+    if not options.api_endpoint:
+        missing.append("--api-endpoint")
+    if not options.api_user:
+        missing.append("--username")
+    if not (
+        options.api_password
+        or options.api_password_file
+        or options.api_token
+        or options.api_token_file
+    ):
+        missing.append("--password, --password-file, --api-token or --api-token-file")
+    if not options.mode and not options.check_setup:
+        missing.append("--mode")
 
-        api_opts.add_argument(
-            "-e",
-            "-H",
-            "--api-endpoint",
-            help=f"{short} api endpoint hostname or IP address (no additional data like paths)",
-        )
-        api_opts.add_argument(
-            "--api-port",
-            default=self.product.port,
-            help=f"{short} api endpoint port (default: {self.product.port})",
-        )
+    if missing:
+        p.error(f"The following arguments are required: {', '.join(missing)}")
 
-        api_opts.add_argument(
-            "-u",
-            "--username",
-            dest="api_user",
-            help=f"{short} api user (e.g. icinga2@{short.lower()} or icinga2@pam, depending on "
-            "which backend you have chosen in proxmox)",
-        )
+    if options.check_setup:
+        return
 
-        group = api_opts.add_mutually_exclusive_group()
-        group.add_argument(
-            "-p", "--password", dest="api_password", help=f"{short} API user password"
-        )
-        group.add_argument(
-            "-P",
-            "--password-file",
-            dest="api_password_file",
-            help=f"{short} API user password in a file",
-        )
-        group.add_argument(
-            "-t",
-            "--api-token",
-            dest="api_token",
-            help=f"{short} API token (format: TOKEN_ID=TOKEN_SECRET)",
-        )
-        group.add_argument(
-            "-T",
-            "--api-token-file",
-            dest="api_token_file",
-            help=f"{short} API token contained in a file (format: TOKEN_ID=TOKEN_SECRET)",
-        )
+    mode = CHECK_MODES[PRODUCTS[options.product]][options.mode]
+    if mode.needs_node and not options.node:
+        p.error(f"--mode {options.mode} requires node name (--node)")
 
-        api_opts.add_argument(
-            "-k",
-            "--insecure",
-            dest="api_insecure",
-            action="store_true",
-            default=False,
-            help="Don't verify HTTPS certificate",
-        )
+    if mode.needs_guest and not (options.name or options.vmid):
+        p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
 
-        check_opts = p.add_argument_group("Check Options")
+    if mode.needs_name and not options.name:
+        p.error(f"--mode {options.mode} requires storage name (--name)")
 
-        check_opts.add_argument(
-            "-m",
-            "--mode",
-            choices=sorted(modes),
-            help="Mode to use.",
-        )
-
-        check_opts.add_argument(
-            "--check-setup",
-            dest="check_setup",
-            action="store_true",
-            default=False,
-            help="Test connection, login and privileges of the API user and exit",
-        )
-
-        if self.product.default_node:
-            node_help = f"default: {self.product.default_node}"
-        else:
-            optional_node = sorted({m.name for m in modes.values() if not m.needs_node})
-            node_help = f"optional for {', '.join(optional_node)}"
-        check_opts.add_argument(
-            "-n",
-            "--node",
-            dest="node",
-            default=self.product.default_node,
-            help=f"Node to check ({node_help})",
-        )
-
-        check_opts.add_argument(
-            "--name",
-            dest="name",
-            help=(
-                "Name of datastore or ZFS pool"
-                if self.product is PBS
-                else "Name of storage, vm, or container"
-            ),
-        )
-
-        if self.product is PVE:
-            self._add_pve_options(check_opts)
-        else:
-            check_opts.add_argument(
-                "--ignore-datastore",
-                dest="ignore_datastores",
-                action="append",
-                metavar="NAME",
-                help="Ignore datastore NAME and its jobs and backups in checks",
-                default=[],
+    for name in {**options.threshold_warning, **options.threshold_critical}:
+        if name is not None and not mode.is_known_metric(name):
+            p.error(
+                f"--mode {options.mode} has no threshold '{name}' "
+                f"(available: {', '.join(mode.metrics) or 'none'})"
             )
-            check_opts.add_argument(
-                "--ignore-group",
-                dest="ignore_groups",
-                action="append",
-                metavar="GROUP",
-                help="Ignore backup group GROUP (e.g. vm/100) in backup age check",
-                default=[],
-            )
+    if "delta" in options.threshold_warning:
+        p.error("The time frame (delta) can only be set with --critical")
 
+    for lower, comparator, expected in (
+        (False, lambda w, c: w <= c, "greater"),
+        (True, lambda w, c: w >= c, "lower"),
+    ):
+        warning, critical = (
+            {k: v for k, v in thresholds.items() if mode.is_lower_limit(k) == lower}
+            for thresholds in (options.threshold_warning, options.threshold_critical)
+        )
+        if not compare_thresholds(warning, critical, comparator):
+            p.error(f"Critical value must be {expected} than warning value")
+
+
+def parse_args(
+    argv: Optional[List[str]] = None, default_product: str = "pve"
+) -> argparse.Namespace:
+    """Parse and validate the arguments of the command line."""
+    # The product decides which modes and options are available
+    product_parser = ArgumentParser(add_help=False)
+    product_parser.add_argument("--product", default=default_product)
+    product_args = product_parser.parse_known_args(argv)[0]
+    product = PRODUCTS.get(product_args.product, PVE)
+    short = product.short
+    modes = CHECK_MODES[product]
+
+    p = ArgumentParser(description=f"Check command for {product.name} via API")
+
+    p.add_argument(
+        "--version", help="Show version of check command", action="store_true", default=False
+    )
+
+    p.add_argument(
+        "--product",
+        choices=PRODUCTS,
+        default=default_product,
+        help="Proxmox VE (pve) or Proxmox Backup Server (pbs). The available modes and options "
+        "depend on it, see --product pbs --help (default: %(default)s)",
+    )
+
+    api_opts = p.add_argument_group("API Options")
+
+    api_opts.add_argument(
+        "-e",
+        "-H",
+        "--api-endpoint",
+        help=f"{short} api endpoint hostname or IP address (no additional data like paths)",
+    )
+    api_opts.add_argument(
+        "--api-port",
+        default=product.port,
+        help=f"{short} api endpoint port (default: {product.port})",
+    )
+
+    api_opts.add_argument(
+        "-u",
+        "--username",
+        dest="api_user",
+        help=f"{short} api user (e.g. icinga2@{short.lower()} or icinga2@pam, depending on "
+        "which backend you have chosen in proxmox)",
+    )
+
+    group = api_opts.add_mutually_exclusive_group()
+    group.add_argument("-p", "--password", dest="api_password", help=f"{short} API user password")
+    group.add_argument(
+        "-P",
+        "--password-file",
+        dest="api_password_file",
+        help=f"{short} API user password in a file",
+    )
+    group.add_argument(
+        "-t",
+        "--api-token",
+        dest="api_token",
+        help=f"{short} API token (format: TOKEN_ID=TOKEN_SECRET)",
+    )
+    group.add_argument(
+        "-T",
+        "--api-token-file",
+        dest="api_token_file",
+        help=f"{short} API token contained in a file (format: TOKEN_ID=TOKEN_SECRET)",
+    )
+
+    api_opts.add_argument(
+        "-k",
+        "--insecure",
+        dest="api_insecure",
+        action="store_true",
+        default=False,
+        help="Don't verify HTTPS certificate",
+    )
+
+    check_opts = p.add_argument_group("Check Options")
+
+    check_opts.add_argument(
+        "-m",
+        "--mode",
+        choices=sorted(modes),
+        help="Mode to use.",
+    )
+
+    check_opts.add_argument(
+        "--check-setup",
+        dest="check_setup",
+        action="store_true",
+        default=False,
+        help="Test connection, login and privileges of the API user and exit",
+    )
+
+    if product.default_node:
+        node_help = f"default: {product.default_node}"
+    else:
+        optional_node = sorted({m.name for m in modes.values() if not m.needs_node})
+        node_help = f"optional for {', '.join(optional_node)}"
+    check_opts.add_argument(
+        "-n",
+        "--node",
+        dest="node",
+        default=product.default_node,
+        help=f"Node to check ({node_help})",
+    )
+
+    check_opts.add_argument(
+        "--name",
+        dest="name",
+        help=(
+            "Name of datastore or ZFS pool"
+            if product is PBS
+            else "Name of storage, vm, or container"
+        ),
+    )
+
+    if product is PVE:
+        _add_pve_options(check_opts)
+    else:
         check_opts.add_argument(
-            "--ignore-service",
-            dest="ignore_services",
+            "--ignore-datastore",
+            dest="ignore_datastores",
             action="append",
             metavar="NAME",
-            help="Ignore service NAME in checks",
+            help="Ignore datastore NAME and its jobs and backups in checks",
             default=[],
         )
-
         check_opts.add_argument(
-            "--ignore-disk",
-            dest="ignore_disks",
+            "--ignore-group",
+            dest="ignore_groups",
             action="append",
-            metavar="DISK",
-            help="Ignore disk DISK in health check. Accepts either the device "
-            "name (e.g. 'sdb') or the disk's serial number; matching is "
-            "case-insensitive. Can be given multiple times.",
+            metavar="GROUP",
+            help="Ignore backup group GROUP (e.g. vm/100) in backup age check",
             default=[],
         )
 
-        check_opts.add_argument(
-            "-w",
-            "--warning",
-            dest="threshold_warning",
-            type=CheckThreshold.threshold_type,
-            default={},
-            help="Warning threshold for check value. "
-            "Multiple thresholds with name:value,name:value",
-        )
-        check_opts.add_argument(
-            "-c",
-            "--critical",
-            dest="threshold_critical",
-            type=CheckThreshold.threshold_type,
-            default={},
-            help=(
-                "Critical threshold for check value. "
-                "Multiple thresholds with name:value,name:value"
-            ),
-        )
-        check_opts.add_argument(
-            "-M",
-            dest="values_mb",
-            action="store_true",
-            default=False,
-            help=(
-                "Values are shown in the unit which is set with --unit (if available). "
-                "Thresholds are also treated in this unit"
-            ),
-        )
-        check_opts.add_argument(
-            "-V",
-            "--min-version",
-            dest="min_version",
-            type=str,
-            help=f"The minimum {short} version to check for. Any version lower than this will "
-            "return CRITICAL.",
-        )
+    check_opts.add_argument(
+        "--ignore-service",
+        dest="ignore_services",
+        action="append",
+        metavar="NAME",
+        help="Ignore service NAME in checks",
+        default=[],
+    )
 
-        check_opts.add_argument(
-            "--unit",
-            choices=self.UNIT_SCALE.keys(),
-            default="MiB",
-            help="Unit which is used for performance data and other values",
-        )
+    check_opts.add_argument(
+        "--ignore-disk",
+        dest="ignore_disks",
+        action="append",
+        metavar="DISK",
+        help="Ignore disk DISK in health check. Accepts either the device "
+        "name (e.g. 'sdb') or the disk's serial number; matching is "
+        "case-insensitive. Can be given multiple times.",
+        default=[],
+    )
 
-        options = p.parse_args(argv)
+    check_opts.add_argument(
+        "-w",
+        "--warning",
+        dest="threshold_warning",
+        type=CheckThreshold.threshold_type,
+        default={},
+        help="Warning threshold for check value. " "Multiple thresholds with name:value,name:value",
+    )
+    check_opts.add_argument(
+        "-c",
+        "--critical",
+        dest="threshold_critical",
+        type=CheckThreshold.threshold_type,
+        default={},
+        help=(
+            "Critical threshold for check value. " "Multiple thresholds with name:value,name:value"
+        ),
+    )
+    check_opts.add_argument(
+        "-M",
+        dest="values_mb",
+        action="store_true",
+        default=False,
+        help=(
+            "Values are shown in the unit which is set with --unit (if available). "
+            "Thresholds are also treated in this unit"
+        ),
+    )
+    check_opts.add_argument(
+        "-V",
+        "--min-version",
+        dest="min_version",
+        type=str,
+        help=f"The minimum {short} version to check for. Any version lower than this will "
+        "return CRITICAL.",
+    )
 
-        if options.version:
-            print(f"check_pve version {self.VERSION}")
-            sys.exit(0)
+    check_opts.add_argument(
+        "--unit",
+        choices=UNIT_SCALE,
+        default="MiB",
+        help="Unit which is used for performance data and other values",
+    )
 
-        missing = []
-        if not options.api_endpoint:
-            missing.append("--api-endpoint")
-        if not options.api_user:
-            missing.append("--username")
-        if not (
-            options.api_password
-            or options.api_password_file
-            or options.api_token
-            or options.api_token_file
-        ):
-            missing.append("--password, --password-file, --api-token or --api-token-file")
-        if not options.mode and not options.check_setup:
-            missing.append("--mode")
+    options = p.parse_args(argv)
 
-        if missing:
-            p.error(f"The following arguments are required: {', '.join(missing)}")
+    if options.version:
+        print(f"check_pve version {VERSION}")
+        sys.exit(0)
 
-        if options.check_setup:
-            self.options = options
-            return options
-
-        mode = modes[options.mode]
-        if mode.needs_node and not options.node:
-            p.error(f"--mode {options.mode} requires node name (--node)")
-
-        if mode.needs_guest and not (options.name or options.vmid):
-            p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
-
-        if mode.needs_name and not options.name:
-            p.error(f"--mode {options.mode} requires storage name (--name)")
-
-        for name in {**options.threshold_warning, **options.threshold_critical}:
-            if name is not None and not mode.is_known_metric(name):
-                p.error(
-                    f"--mode {options.mode} has no threshold '{name}' "
-                    f"(available: {', '.join(mode.metrics) or 'none'})"
-                )
-        if "delta" in options.threshold_warning:
-            p.error("The time frame (delta) can only be set with --critical")
-
-        for lower, comparator, expected in (
-            (False, lambda w, c: w <= c, "greater"),
-            (True, lambda w, c: w >= c, "lower"),
-        ):
-            warning, critical = (
-                {k: v for k, v in thresholds.items() if mode.is_lower_limit(k) == lower}
-                for thresholds in (options.threshold_warning, options.threshold_critical)
-            )
-            if not compare_thresholds(warning, critical, comparator):
-                p.error(f"Critical value must be {expected} than warning value")
-
-        self.options = options
-        return options
-
-    @staticmethod
-    def vm_status_type(value: str) -> List[str]:
-        """Get the list of statuses from the comma separated option value."""
-        statuses = [status.strip().lower() for status in value.split(",")]
-        if "" in statuses:
-            raise argparse.ArgumentTypeError(f"empty status in '{value}'")
-
-        return statuses
-
-    @staticmethod
-    def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
-        """Add the options which only apply to modes of Proxmox VE."""
-        check_opts.add_argument(
-            "--vmid", dest="vmid", type=int, help="ID of virtual machine or container"
-        )
-
-        check_opts.add_argument(
-            "--expected-vm-status",
-            metavar="STATUS",
-            type=CheckPVE.vm_status_type,
-            help="Expected VM status, e.g. running (default), stopped, paused or prelaunch. "
-            "Separate several accepted ones with a comma",
-        )
-
-        check_opts.add_argument(
-            "--ignore-vmid",
-            dest="ignore_vmids",
-            metavar="VMID",
-            action="append",
-            help="Ignore VM with vmid in checks",
-            default=[],
-            type=int,
-        )
-
-        check_opts.add_argument(
-            "--ignore-vm-status",
-            dest="ignore_vm_status",
-            action="store_true",
-            help="Ignore VM status in checks",
-            default=False,
-        )
-
-        check_opts.add_argument(
-            "--ignore-pools",
-            dest="ignore_pools",
-            action="append",
-            metavar="NAME",
-            help="Ignore VMs and containers in pool(s) NAME in checks",
-            default=[],
-        )
-
-        check_opts.add_argument(
-            "--ignore-no-backup",
-            dest="ignore_no_backup",
-            action="store_true",
-            help="Ignore not backed up VMs in backup check",
-            default=False,
-        )
-
-        check_opts.add_argument(
-            "--ignore-interface",
-            dest="ignore_interfaces",
-            action="append",
-            metavar="NAME",
-            help="Ignore network interface NAME in network status check",
-            default=[],
-        )
-
-    def __init__(self) -> None:
-        self.options = {}
-        self.ticket = None
-        self.perfdata = []
-        self.check_result = CheckState.UNKNOWN
-        self.check_message = ""
-
-        self.__headers = {}
-        self.__cookies = {}
-
-        self.parse_args()
-
-        if self.options.check_setup:
-            self.output = self._setup_failed
-
-        if self.options.api_insecure:
-            # disable urllib3 warning about insecure requests
-            requests.packages.urllib3.disable_warnings(category=InsecureRequestWarning)
-
-        if self.options.api_token_file is not None:
-            self.options.api_token = self.get_file_line(self.options.api_token_file)
-        if self.options.api_password_file is not None:
-            self.options.api_password = self.get_file_line(self.options.api_password_file)
-        if self.options.api_password is not None:
-            self.__cookies[f"{self.product.short}AuthCookie"] = self.get_ticket()
-        elif self.options.api_token is not None:
-            secret = self.options.api_token.replace("=", self.product.token_separator, 1)
-            token = f"{self.options.api_user}!{secret}"
-            self.__headers["Authorization"] = f"{self.product.short}APIToken={token}"
+    _validate_options(p, options)
+    return options
 
 
-def main() -> None:
+def main(default_product: str = "pve") -> None:
     """Run the check and report unexpected errors as UNKNOWN."""
     try:
-        CheckPVE().check()
+        options = parse_args(default_product=default_product)
+        if options.api_insecure:
+            requests.packages.urllib3.disable_warnings(category=InsecureRequestWarning)
+
+        CheckPVE(options, ProxmoxAPI(options)).run()
     except Exception as e:
-        CheckPVE.output(CheckState.UNKNOWN, f"Unexpected error: {type(e).__name__}: {e}")
+        exit_with_state(CheckState.UNKNOWN, f"Unexpected error: {type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":

@@ -5,19 +5,19 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState, CheckThreshold
+from check_pve import CheckPVE, CheckState, CheckThreshold, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
     cli_args = "-e endpoint -u user -p password -m certificate"
 
-    args = pve_instance.parse_args(shlex.split(cli_args))
+    args = parse_args(shlex.split(cli_args))
     assert args.mode == "certificate"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " -n node1"))
+    args = parse_args(shlex.split(cli_args + " -n node1"))
     assert args.mode == "certificate" and args.node == "node1"
 
-    args = pve_instance.parse_args(shlex.split(cli_args + " -w 30 -c 7"))
+    args = parse_args(shlex.split(cli_args + " -w 30 -c 7"))
     assert args.mode == "certificate"
 
 
@@ -194,7 +194,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
         "expired and expiring",
     ],
 )
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_certificate(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -228,7 +228,7 @@ def test_check_certificate(
     assert pve_instance.check_result == expected_state
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_certificate_default_thresholds(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -261,7 +261,7 @@ def test_check_certificate_default_thresholds(
     assert "expiring soon" in pve_instance.check_message
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_certificate_node_not_found(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
@@ -280,13 +280,13 @@ def test_check_certificate_node_not_found(
     assert pve_instance.check_result == CheckState.UNKNOWN
 
 
-@patch.object(CheckPVE, "request")
+@patch.object(ProxmoxAPI, "get")
 def test_check_certificate_empty_response(
     mock_request: MagicMock,
     pve_instance: CheckPVE,
 ) -> None:
     """Test check_certificate with empty API response."""
-    mock_request.return_value = None
+    mock_request.return_value = []
 
     pve_instance.options.node = None
     pve_instance.options.threshold_warning = {}
