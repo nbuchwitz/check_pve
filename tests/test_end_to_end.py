@@ -164,6 +164,25 @@ def test_storage_with_host_vmid(capsys: pytest.CaptureFixture) -> None:
     assert "Usage of storage 'x' is 50.0 %" in output
 
 
+@pytest.mark.parametrize("args", ["-c memory:90", "--vmid 101 --expected-vm-status stopped"])
+def test_guest_without_capacity(args: str, capsys: pytest.CaptureFixture) -> None:
+    """A missing disk limit must not hide another alert."""
+    guests = [guest(100, "db", mem=95), guest(101, "ct", type="lxc", maxdisk=0)]
+    code, output = run(f"-m vm {args}", {"cluster/resources": guests}, capsys)
+    assert code == 2
+    assert "memory" in output
+    assert "disk" not in output
+
+
+def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) -> None:
+    """Absolute limits still apply when only the used space is known."""
+    vm = guest(101, "ct", type="lxc", maxdisk=0)
+    args = "-m vm --vmid 101 -M --unit GiB -c disk:4"
+    code, output = run(args, {"cluster/resources": [vm]}, capsys)
+    assert code == 2
+    assert output.rstrip().endswith("disk=5.0GiB;;4.0;0;")
+
+
 @pytest.mark.parametrize(
     "args, api, exit_code, expected_output",
     [
@@ -1902,3 +1921,28 @@ def test_backup_exclusions(capsys: pytest.CaptureFixture) -> None:
     code, output = run("-m backup --ignore-vmid 101 --ignore-pools lab", api, capsys)
     assert code == 1
     assert output.rstrip().endswith("backup schedule: 103, 104")
+
+
+def test_storage_without_capacity(capsys: pytest.CaptureFixture) -> None:
+    api = {"nodes/n1/storage": [{"storage": "iscsi", "active": 1, "total": 0}]}
+    code, output = run("-m storage -n n1 --name iscsi", api, capsys)
+    assert code == 0
+    assert "is available" in output
+    assert "|" not in output
+
+
+@pytest.mark.parametrize("selector", ["", "--vmid 100"])
+def test_qemu_without_disk_usage(selector: str, capsys: pytest.CaptureFixture) -> None:
+    vm = {key: value for key, value in VM.items() if key not in ("disk", "maxdisk")}
+    code, output = run(f"-m vm {selector}", {"cluster/resources": [vm]}, capsys)
+    assert code == 0
+    assert "memory" in output
+    assert "disk" not in output
+
+
+@pytest.mark.parametrize("used, expected", [(0, 0), (GIB, 3)])
+def test_zero_swap(used: int, expected: int, capsys: pytest.CaptureFixture) -> None:
+    api = {"nodes/n1/status": {"swap": {"used": used, "total": 0}}}
+    code, output = run("-m swap -n n1", api, capsys)
+    assert code == expected
+    assert "1024.0%" not in output

@@ -452,9 +452,9 @@ class CheckPVE:
         self, result: Dict, suffix: str = "", label_suffix: str = ""
     ) -> Tuple[CheckState, str]:
         """Check used and total bytes and return the state and the usage as text."""
-        total = self.get_value(result["total"])
-        used = self.get_value(result["used"])
-        usage = self.get_value(result["used"], result["total"])
+        total = round(self.scale_value(result["total"]), 2)
+        used = round(self.scale_value(result["used"]), 2)
+        usage = self.percentage(result["used"], result["total"])
         unit = self.options.unit
         states = (
             self._check_metric(f"usage{suffix}", usage, label=f"usage{label_suffix}"),
@@ -634,21 +634,21 @@ class CheckPVE:
         cpu = round(vm["cpu"] * 100, 2)
         state = self._check_metric(f"cpu_{vmid}", cpu, label=f"cpu{label_suffix}")
         results = [(state, f"CPU {cpu} %")]
-        for metric, used, total in (
-            ("memory", vm["mem"], vm["maxmem"]),
-            ("disk", vm["disk"], vm["maxdisk"]),
-        ):
-            if metric == "disk" and label_suffix and vm["type"] != "lxc":
-                # The API has no disk usage of virtual machines
-                continue
+        metrics = [("memory", vm["mem"], vm.get("maxmem"))]
+        # PVE only reports disk usage for containers.
+        if vm["type"] == "lxc":
+            metrics.append(("disk", vm["disk"], vm.get("maxdisk")))
 
+        for metric, used, total in metrics:
+            total = float(total or 0)
             name, label = f"{metric}_{vmid}", f"{metric}{label_suffix}"
             if self.options.values_mb:
                 value = self.scale_value(used)
-                state = self._check_metric(name, value, unit, self.scale_value(total), label)
+                maximum = self.scale_value(total) if total else ""
+                state = self._check_metric(name, value, unit, maximum, label)
                 results.append((state, f"{metric} {round(value, 2)} {unit}"))
-            else:
-                value = self.get_value(used, total)
+            elif total:
+                value = self.percentage(used, total)
                 state = self._check_metric(name, value, label=label)
                 results.append((state, f"{metric} {value} %"))
 
@@ -1303,14 +1303,15 @@ class CheckPVE:
     def check_storage(self) -> None:
         """Check availability and usage of all storages of a node or a single one."""
         data = self.api.get(f"nodes/{self.options.node}/storage")
-        if self.options.name:
-            self._check_single_storage(data)
-            return
-
+        selected = self.options.name
         results = []
         for storage in data:
             name = storage["storage"]
-            if name in self.options.ignore_storages or not storage.get("enabled", 1):
+            if selected and name != selected:
+                continue
+            if not selected and (
+                name in self.options.ignore_storages or not storage.get("enabled", 1)
+            ):
                 continue
 
             if not storage.get("active", 1):
@@ -1318,11 +1319,23 @@ class CheckPVE:
             elif not storage.get("total"):
                 state, details = CheckState.OK, "available"
             else:
-                state, usage = self._check_used_space(storage, f"_{name}", f"_{name}")
+                suffix = f"_{name}"
+                state, usage = self._check_used_space(storage, suffix, "" if selected else suffix)
+                if selected:
+                    self.check_message = f"Usage of storage '{name}' is {usage}"
+                    return
                 details = f"{usage} used"
+
             self.raise_result(state)
+            if selected:
+                self.check_message = f"Storage '{name}' is {details} on node '{self.options.node}'"
+                return
             results.append((name, state, details))
 
+        if selected:
+            self.raise_result(CheckState.CRITICAL)
+            self.check_message = f"Storage '{selected}' doesn't exist on node '{self.options.node}'"
+            return
         if results:
             self._set_summary("storages", results)
             return
@@ -1337,19 +1350,6 @@ class CheckPVE:
                 f"No storages found on node '{self.options.node}'. "
                 "Check if the API user has the 'Datastore.Audit' privilege"
             )
-
-    def _check_single_storage(self, storages: List[Dict]) -> None:
-        name = self.options.name
-        storage = next((s for s in storages if s["storage"] == name), None)
-        if storage is None:
-            self.raise_result(CheckState.CRITICAL)
-            self.check_message = f"Storage '{name}' doesn't exist on node '{self.options.node}'"
-        elif not storage.get("active", 1):
-            self.raise_result(CheckState.CRITICAL)
-            self.check_message = f"Storage '{name}' is inactive on node '{self.options.node}'"
-        else:
-            shown = self._check_used_space(storage, f"_{name}")[1]
-            self.check_message = f"Usage of storage '{name}' is {shown}"
 
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
@@ -1551,7 +1551,7 @@ class CheckPVE:
             return state, ", ".join(details) or "available"
 
         # Same calculation as in the web interface, without space reserved for root
-        usage = self.get_value(store["used"], store["used"] + store["avail"])
+        usage = self.percentage(store["used"], store["used"] + store["avail"])
         if store.get("backend-type") == "s3":
             # Usage and estimate only refer to the local cache
             details.append(f"local cache {usage} % used")
@@ -2077,20 +2077,17 @@ class CheckPVE:
 
     def scale_value(self, value: Union[int, float]) -> float:
         """Scale value according to unit."""
-        return value / UNIT_SCALE[self.options.unit]
+        return float(value) / UNIT_SCALE[self.options.unit]
 
-    def get_value(
-        self, value: Union[int, float], total: Optional[Union[int, float]] = None
-    ) -> float:
-        """Get value scaled or as percentage."""
-        value = float(value)
-
-        if total:
-            value /= float(total) / 100
-        else:
-            value = self.scale_value(value)
-
-        return round(value, 2)
+    @staticmethod
+    def percentage(used: float, total: float) -> float:
+        """Calculate usage, including nodes with no swap configured."""
+        used, total = float(used), float(total)
+        if not total:
+            if used:
+                raise RequestError("Cannot calculate usage with zero capacity")
+            return 0.0
+        return round(100 * used / total, 2)
 
     def add_perfdata(
         self,
