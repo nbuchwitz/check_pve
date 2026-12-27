@@ -34,7 +34,6 @@ try:
     import argparse
     from datetime import datetime, timezone
     from enum import Enum
-    from functools import partial
 
     import requests
     from packaging import version
@@ -167,6 +166,39 @@ def requires_privilege(
         return check
 
     return annotate
+
+
+class CheckMode(NamedTuple):
+    """Check mode with the arguments it needs."""
+
+    name: str
+    check: Callable
+    needs_node: bool
+    needs_name: bool
+    needs_guest: bool
+    lower_limits: bool
+
+
+# All spellings of the check modes
+CHECK_MODES: Dict[str, CheckMode] = {}
+
+
+def check_mode(
+    name: str,
+    *aliases: str,
+    needs_node: bool = True,
+    needs_name: bool = False,
+    needs_guest: bool = False,
+    lower_limits: bool = False,
+) -> Callable:
+    """Make a method available as check mode. Aliases are old spellings of the name."""
+
+    def register(check: Callable) -> Callable:
+        mode = CheckMode(name, check, needs_node, needs_name, needs_guest, lower_limits)
+        CHECK_MODES.update({spelling: mode for spelling in (name, *aliases)})
+        return check
+
+    return register
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -356,15 +388,23 @@ class CheckPVE:
         else:
             self.check_result = CheckState.OK
 
-    def check_vm_status(self, idx: Union[str, int], **kwargs: str) -> None:
-        """Check status of virtual machine by vmid or name."""
+    @check_mode("vm", needs_node=False, needs_guest=True)
+    def check_vm(self) -> None:
+        """Check status and resource usage of virtual machine by vmid or name."""
+        self._check_guest()
+
+    @check_mode("vm-status", "vm_status", needs_node=False, needs_guest=True)
+    def check_vm_status(self) -> None:
+        """Check only the status of virtual machine by vmid or name."""
+        self._check_guest(only_status=True)
+
+    def _check_guest(self, only_status: bool = False) -> None:
+        idx = self.options.name or self.options.vmid
+        expected_state = self.options.expected_vm_status or "running"
         url = self.get_url(
             "cluster/resources",
         )
         data = self.request(url, params={"type": "vm"})
-
-        expected_state = kwargs.get("expected_state", "running")
-        only_status = kwargs.get("only_status", False)
 
         found = False
         for vm in data:
@@ -439,6 +479,7 @@ class CheckPVE:
             self.check_message = f"VM or LXC '{idx}' not found"
             self.check_result = CheckState.WARNING
 
+    @check_mode("disk-health", lower_limits=True)
     def check_disks(self) -> None:
         """Check disk health on specific Proxmox VE node.
 
@@ -517,6 +558,7 @@ class CheckPVE:
 
         return CheckState.OK
 
+    @check_mode("replication")
     def check_replication(self) -> None:
         """Check replication status for either all or one specific vm / container."""
         url = self.get_url(f"nodes/{self.options.node}/replication")
@@ -567,6 +609,7 @@ class CheckPVE:
             for metric in performance_data:
                 self.add_perfdata("duration_" + metric["id"], metric["duration"], unit="s")
 
+    @check_mode("services")
     def check_services(self) -> None:
         """Check state of core services on Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/services")
@@ -610,6 +653,7 @@ class CheckPVE:
 
         return service.get("unit-state") in ("enabled", "enabled-runtime")
 
+    @check_mode("subscription", lower_limits=True)
     def check_subscription(self) -> None:
         """Check subscription status on Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/subscription")
@@ -656,6 +700,7 @@ class CheckPVE:
             self.check_result = CheckState.UNKNOWN
             self.check_message = "PVE API returned unexpected status '{}'".format(data["status"])
 
+    @check_mode("updates")
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
@@ -674,6 +719,7 @@ class CheckPVE:
         if self.options.threshold_warning or self.options.threshold_critical:
             self.check_thresholds({"updates": count}, self.check_message)
 
+    @check_mode("cluster", needs_node=False)
     def check_cluster_status(self) -> None:
         """Check if cluster is operational."""
         url = self.get_url("cluster/status")
@@ -710,8 +756,10 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message = "Cluster is unhealthy - no quorum"
 
-    def check_zfs_fragmentation(self, name: Optional[str] = None) -> None:
+    @check_mode("zfs-fragmentation")
+    def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
+        name = self.options.name
         url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
         data = self.request(url)
 
@@ -780,8 +828,10 @@ class CheckPVE:
                 else:
                     self.check_message = "Fragmentation of all ZFS pools is OK"
 
-    def check_zfs_health(self, name: Optional[str] = None) -> None:
+    @check_mode("zfs-health")
+    def check_zfs_health(self) -> None:
         """Check all or one specific ZFS pool for health."""
+        name = self.options.name
         url = self.get_url(f"nodes/{self.options.node}/disks/zfs")
         data = self.request(url)
 
@@ -812,6 +862,7 @@ class CheckPVE:
                 else:
                     self.check_message = "All ZFS pools are healthy"
 
+    @check_mode("ceph-health", needs_node=False)
     def check_ceph_health(self) -> None:
         """Check health of CEPH cluster."""
         url = self.get_url("cluster/ceph/status")
@@ -857,11 +908,13 @@ class CheckPVE:
     def _get_bond_members(iface: Dict) -> List[str]:
         return (iface.get("slaves") or iface.get("ovs_bonds") or "").split()
 
+    @check_mode("network-status")
     @requires_privilege(
         "/sdn/zones/localnetwork", "SDN.Audit", "SDN.Use", purpose="to check bridges"
     )
-    def check_network_status(self, name: Optional[str] = None) -> None:
+    def check_network_status(self) -> None:
         """Check network interface status and bond health."""
+        name = self.options.name
         url = self.get_url(f"nodes/{self.options.node}/network")
         data = self.request(url)
 
@@ -997,6 +1050,7 @@ class CheckPVE:
         # Tasks finished with warnings have the status "WARNINGS: <count>"
         return status != "OK" and not status.startswith("WARNINGS")
 
+    @check_mode("task-queue", needs_node=False)
     def check_task_queue(self) -> None:
         """Check cluster task queue for running and failed tasks."""
         delta = self.threshold_critical("delta", use_default=False)
@@ -1074,6 +1128,7 @@ class CheckPVE:
 
         self._report_unreadable_tasks(unreadable)
 
+    @check_mode("certificate", needs_node=False, lower_limits=True)
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
         url = self.get_url("cluster/resources")
@@ -1213,8 +1268,10 @@ class CheckPVE:
                 lower=True,
             )
 
-    def check_storage(self, name: str) -> None:
+    @check_mode("storage", needs_name=True)
+    def check_storage(self) -> None:
         """Check if storage exists and return usage."""
+        name = self.options.name
         url = self.get_url(f"nodes/{self.options.node}/storage")
         data = self.request(url)
 
@@ -1303,14 +1360,14 @@ class CheckPVE:
                 missing_basic.append(name)
 
         print("\nOptional privileges:")
-        for mode, check in self._get_checks().items():
-            for privilege in getattr(getattr(check, "func", check), "privileges", ()):
+        for mode in dict.fromkeys(CHECK_MODES.values()):
+            for privilege in getattr(mode.check, "privileges", ()):
                 if privilege.before and version.parse(pve_version) >= version.parse(
                     privilege.before
                 ):
                     continue
 
-                usage = f"only needed for {mode} {privilege.purpose}".rstrip()
+                usage = f"only needed for {mode.name} {privilege.purpose}".rstrip()
                 if self._has_privilege(privilege.path, *privilege.names):
                     self._print_setup_step("OK", str(privilege), usage)
                 else:
@@ -1331,6 +1388,7 @@ class CheckPVE:
 
         return not missing_basic
 
+    @check_mode("version", needs_node=False)
     def check_version(self) -> None:
         """Check PVE version."""
         url = self.get_url("version")
@@ -1420,6 +1478,7 @@ class CheckPVE:
                 self.check_result = CheckState.UNKNOWN
             self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
 
+    @check_mode("backup", needs_node=False)
     @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
@@ -1467,8 +1526,10 @@ class CheckPVE:
                         + ", ".join(map(str, remaining_not_backed_up))
                     )
 
-    def check_snapshot_age(self, idx: Optional[Union[str, int]]) -> None:
+    @check_mode("snapshot-age", needs_node=False)
+    def check_snapshot_age(self) -> None:
         """Check age of snapshots."""
+        idx = self.options.name or self.options.vmid
         url = self.get_url(
             "cluster/resources",
         )
@@ -1560,21 +1621,25 @@ class CheckPVE:
                 self.check_result = CheckState.OK
                 self.check_message += "OK"
 
+    @check_mode("memory")
     def check_memory(self) -> None:
         """Check memory usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "Memory usage is", key="memory")
 
+    @check_mode("swap")
     def check_swap(self) -> None:
         """Check swap usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "Swap usage is", key="swap")
 
+    @check_mode("cpu")
     def check_cpu(self) -> None:
         """Check cpu usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "CPU usage is", key="cpu")
 
+    @check_mode("io-wait", "io_wait")
     def check_io_wait(self) -> None:
         """Check io wait of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
@@ -1686,38 +1751,6 @@ class CheckPVE:
 
         return perfdata
 
-    def _get_checks(self) -> Dict[str, Callable]:
-        options = self.options
-        guest = options.name or options.vmid
-        expected_state = options.expected_vm_status or "running"
-
-        return {
-            "cluster": self.check_cluster_status,
-            "version": self.check_version,
-            "cpu": self.check_cpu,
-            "memory": self.check_memory,
-            "swap": self.check_swap,
-            "storage": partial(self.check_storage, options.name),
-            "io-wait": self.check_io_wait,
-            "updates": self.check_updates,
-            "services": self.check_services,
-            "subscription": self.check_subscription,
-            "vm": partial(self.check_vm_status, guest, expected_state=expected_state),
-            "vm-status": partial(
-                self.check_vm_status, guest, expected_state=expected_state, only_status=True
-            ),
-            "replication": self.check_replication,
-            "disk-health": self.check_disks,
-            "ceph-health": self.check_ceph_health,
-            "zfs-health": partial(self.check_zfs_health, options.name),
-            "zfs-fragmentation": partial(self.check_zfs_fragmentation, options.name),
-            "backup": self.check_vzdump_backup,
-            "snapshot-age": partial(self.check_snapshot_age, guest),
-            "network-status": partial(self.check_network_status, options.name),
-            "task-queue": self.check_task_queue,
-            "certificate": self.check_certificate,
-        }
-
     def check(self) -> None:
         """Execute the real check command."""
         if self.options.check_setup:
@@ -1725,8 +1758,7 @@ class CheckPVE:
 
         self.check_result = CheckState.OK
 
-        # io_wait and vm_status are old spellings
-        self._get_checks()[self.options.mode.replace("_", "-")]()
+        CHECK_MODES[self.options.mode].check(self)
 
         self.check_output()
 
@@ -1797,32 +1829,7 @@ class CheckPVE:
         check_opts.add_argument(
             "-m",
             "--mode",
-            choices=(
-                "cluster",
-                "version",
-                "cpu",
-                "memory",
-                "swap",
-                "storage",
-                "io_wait",
-                "io-wait",
-                "updates",
-                "services",
-                "subscription",
-                "vm",
-                "vm_status",
-                "vm-status",
-                "replication",
-                "disk-health",
-                "ceph-health",
-                "zfs-health",
-                "zfs-fragmentation",
-                "backup",
-                "snapshot-age",
-                "network-status",
-                "task-queue",
-                "certificate",
-            ),
+            choices=sorted(CHECK_MODES),
             help="Mode to use.",
         )
 
@@ -1834,12 +1841,12 @@ class CheckPVE:
             help="Test connection, login and privileges of the API user and exit",
         )
 
+        optional_node = sorted({m.name for m in CHECK_MODES.values() if not m.needs_node})
         check_opts.add_argument(
             "-n",
             "--node",
             dest="node",
-            help="Node to check (optional for cluster, version, vm, vm-status, ceph-health, "
-            "backup, snapshot-age, task-queue and certificate)",
+            help=f"Node to check (optional for {', '.join(optional_node)})",
         )
 
         check_opts.add_argument("--name", dest="name", help="Name of storage, vm, or container")
@@ -1992,37 +1999,22 @@ class CheckPVE:
             self.options = options
             return options
 
-        if not options.node and options.mode not in [
-            "cluster",
-            "vm",
-            "vm_status",
-            "vm-status",
-            "version",
-            "ceph-health",
-            "backup",
-            "snapshot-age",
-            "task-queue",
-            "certificate",
-        ]:
+        mode = CHECK_MODES[options.mode]
+        if mode.needs_node and not options.node:
             p.error(f"--mode {options.mode} requires node name (--node)")
 
-        if (
-            not options.vmid
-            and not options.name
-            and options.mode in ("vm", "vm_status", "vm-status")
-        ):
+        if mode.needs_guest and not (options.name or options.vmid):
             p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
 
-        if not options.name and options.mode == "storage":
+        if mode.needs_name and not options.name:
             p.error(f"--mode {options.mode} requires storage name (--name)")
 
         if options.threshold_warning and options.threshold_critical:
-            lower_limit_modes = ["subscription", "certificate", "disk-health"]
-            if options.mode not in lower_limit_modes and not compare_thresholds(
+            if not mode.lower_limits and not compare_thresholds(
                 options.threshold_warning, options.threshold_critical, lambda w, c: w <= c
             ):
                 p.error("Critical value must be greater than warning value")
-            elif options.mode in lower_limit_modes and not compare_thresholds(
+            elif mode.lower_limits and not compare_thresholds(
                 options.threshold_warning, options.threshold_critical, lambda w, c: w >= c
             ):
                 p.error("Critical value must be lower than warning value")

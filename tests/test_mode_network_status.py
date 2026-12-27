@@ -189,7 +189,7 @@ def test_check_network_status(
 
     pve_instance.options.node = "test-node"
     pve_instance.options.name = interface_name
-    pve_instance.check_network_status(interface_name)
+    pve_instance.check_network_status()
 
     assert expected_message in pve_instance.check_message
     assert pve_instance.check_result == expected_state
@@ -218,7 +218,7 @@ def test_check_network_status_with_ignore(
     pve_instance.options.node = "test-node"
     pve_instance.options.name = None
     pve_instance.options.ignore_interfaces = ["bond0", "vmbr0"]
-    pve_instance.check_network_status(None)
+    pve_instance.check_network_status()
 
     # With both bond0 (degraded) and vmbr0 (down) ignored, all should be healthy
     assert "All network interfaces on node 'test-node' are healthy" in pve_instance.check_message
@@ -249,7 +249,7 @@ def test_check_network_status_bond_with_primary(
     pve_instance.options.node = "test-node"
     pve_instance.options.name = None
     pve_instance.options.ignore_interfaces = []
-    pve_instance.check_network_status(None)
+    pve_instance.check_network_status()
 
     assert "primary: ens1 (inactive)" in pve_instance.check_message
     assert pve_instance.check_result == CheckState.WARNING
@@ -279,7 +279,7 @@ def test_check_network_status_bond_primary_active(
     pve_instance.options.node = "test-node"
     pve_instance.options.name = None
     pve_instance.options.ignore_interfaces = []
-    pve_instance.check_network_status(None)
+    pve_instance.check_network_status()
 
     assert "primary: ens1 (active)" in pve_instance.check_message
     assert pve_instance.check_result == CheckState.WARNING
