@@ -25,14 +25,16 @@
 
 """Proxmox VE monitoring check command for various monitoring systems like Icinga and others."""
 
+import os
 import re
 import sys
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
 
 try:
     import argparse
     from datetime import datetime, timezone
     from enum import Enum
+    from functools import partial
 
     import requests
     from packaging import version
@@ -136,6 +138,37 @@ class RequestError(Exception):
         super().__init__(self.message)
 
 
+class Privilege(NamedTuple):
+    """Privilege which a check needs in addition to the basic ones."""
+
+    path: str
+    names: Tuple[str, ...]
+    purpose: str
+    before: Optional[str]
+
+    def __str__(self) -> str:
+        """Return the sufficient privileges and their path."""
+        return f"{' or '.join(self.names)} on {self.path}"
+
+
+def requires_privilege(
+    path: str, *names: str, purpose: str = "", before: Optional[str] = None
+) -> Callable:
+    """Annotate a check with an additional privilege, of which any of the names is sufficient.
+
+    Use before if only versions of Proxmox VE older than the given one need it.
+    """
+
+    def annotate(check: Callable) -> Callable:
+        check.privileges = (
+            *getattr(check, "privileges", ()),
+            Privilege(path, names, purpose, before),
+        )
+        return check
+
+    return annotate
+
+
 class ArgumentParser(argparse.ArgumentParser):
     """Argument parser which reports usage errors as UNKNOWN."""
 
@@ -149,6 +182,7 @@ class CheckPVE:
 
     VERSION = "1.6.0"
     API_URL = "https://{hostname}:{port}/api2/json/{command}"
+    BASIC_PRIVILEGES = {"/": "Sys.Audit", "/storage": "Datastore.Audit", "/vms": "VM.Audit"}
     UNIT_SCALE = {
         "GB": 10**9,
         "MB": 10**6,
@@ -623,6 +657,7 @@ class CheckPVE:
             self.check_result = CheckState.UNKNOWN
             self.check_message = "PVE API returned unexpected status '{}'".format(data["status"])
 
+    @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/apt/update")
@@ -814,6 +849,9 @@ class CheckPVE:
     def _get_bond_members(iface: Dict) -> List[str]:
         return (iface.get("slaves") or iface.get("ovs_bonds") or "").split()
 
+    @requires_privilege(
+        "/sdn/zones/localnetwork", "SDN.Audit", "SDN.Use", purpose="to check bridges"
+    )
     def check_network_status(self, name: Optional[str] = None) -> None:
         """Check network interface status and bond health."""
         url = self.get_url(f"nodes/{self.options.node}/network")
@@ -1191,6 +1229,105 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/storage/{name}/status")
         self.check_api_value(url, f"Usage of storage '{name}' is")
 
+    def _has_privilege(self, path: str, *privileges: str) -> bool:
+        """Check if the API user has at least one of the privileges on the given path."""
+        permissions = self.request(self.get_url("access/permissions"), params={"path": path})
+        return any((permissions.get(path) or {}).get(p) is not None for p in privileges)
+
+    @staticmethod
+    def _print_setup_step(status: str, message: str, details: str = "") -> None:
+        """Print the result of a setup step, with colors if stdout is a terminal."""
+        label = f"{status:<8}"
+        if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+            color = {"OK": 32, "WARNING": 33}.get(status, 31)
+            label = f"\033[{color}m{label}\033[0m"
+
+        print(f"{label} {message}")
+        if details:
+            print(f"{'':<8} {details}")
+
+    def _setup_failed(self, _: CheckState, message: str) -> None:
+        """Print a failed setup step with a hint and exit with 1."""
+        hints = {
+            "Failed to resolve": "Check --api-endpoint and the DNS server",
+            "Connection": "Check --api-endpoint, --api-port and the firewall",
+            "Certificate": "Trust the CA of the cluster or use --insecure",
+            "Invalid username": "The username needs a realm (e.g. monitoring@pve) and the token "
+            "the format TOKEN_ID=TOKEN_SECRET",
+        }
+        hint = next((hint for text, hint in hints.items() if text in message), "")
+        self._print_setup_step("FAILED", message, hint)
+        sys.exit(1)
+
+    def check_setup(self) -> None:
+        """Test connection, login, nodes and privileges and exit with 1 if anything failed."""
+        pve_version = self.request(self.get_url("version"))["version"]
+        self._print_setup_step("OK", f"Connected to {self.options.api_endpoint}")
+        if self.options.api_insecure:
+            self._print_setup_step("WARNING", "Certificate is not verified (--insecure)")
+        else:
+            self._print_setup_step("OK", "Certificate is valid")
+        self._print_setup_step("OK", f"Logged in as {self.options.api_user}")
+        self._print_setup_step("OK", f"Proxmox VE {pve_version}")
+
+        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
+        nodes = {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
+        node_ok = not self.options.node or nodes.get(self.options.node) == "online"
+        available = ", ".join(sorted(nodes))
+        if node_ok:
+            self._print_setup_step("OK", f"Nodes: {available}")
+        else:
+            self._print_setup_step(
+                "FAILED",
+                f"Node '{self.options.node}' is {nodes.get(self.options.node, 'unknown')}",
+                f"Available nodes: {available}",
+            )
+
+        privileges_ok = self._check_privileges(pve_version)
+        sys.exit(0 if node_ok and privileges_ok else 1)
+
+    def _check_privileges(self, pve_version: str) -> bool:
+        """Print basic and optional privileges and return False if a basic one is missing."""
+        missing_basic = []
+        missing_optional = []
+
+        print("\nBasic privileges:")
+        for path, name in self.BASIC_PRIVILEGES.items():
+            if self._has_privilege(path, name):
+                self._print_setup_step("OK", f"{name} on {path}")
+            else:
+                self._print_setup_step("FAILED", f"{name} on {path} is missing")
+                missing_basic.append(name)
+
+        print("\nOptional privileges:")
+        for mode, check in self._get_checks().items():
+            for privilege in getattr(getattr(check, "func", check), "privileges", ()):
+                if privilege.before and version.parse(pve_version) >= version.parse(
+                    privilege.before
+                ):
+                    continue
+
+                usage = f"only needed for {mode} {privilege.purpose}".rstrip()
+                if self._has_privilege(privilege.path, *privilege.names):
+                    self._print_setup_step("OK", str(privilege), usage)
+                else:
+                    self._print_setup_step("WARNING", f"{privilege} is missing", usage)
+                    missing_optional.append(privilege.names[0])
+
+        if missing_basic or missing_optional:
+            assignee = f"--users '{self.options.api_user}'"
+            if self.options.api_token:
+                token_id = self.options.api_token.split("=")[0]
+                assignee += f" --tokens '{self.options.api_user}!{token_id}'"
+
+            print("\nTo add privileges, run as root on a node (find <role> with 'pveum acl list'):")
+            for names in filter(None, (missing_basic, missing_optional)):
+                print(f"  pveum role modify <role> --append --privs {','.join(names)}")
+            print("If the role is not assigned to / yet:")
+            print(f"  pveum acl modify / --roles <role> {assignee}")
+
+        return not missing_basic
+
     def check_version(self) -> None:
         """Check PVE version."""
         url = self.get_url("version")
@@ -1280,6 +1417,7 @@ class CheckPVE:
                 self.check_result = CheckState.UNKNOWN
             self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
 
+    @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
         delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
@@ -1547,42 +1685,47 @@ class CheckPVE:
 
         return perfdata
 
-    def check(self) -> None:
-        """Execute the real check command."""
-        self.check_result = CheckState.OK
-
+    def _get_checks(self) -> Dict[str, Callable]:
         options = self.options
         guest = options.name or options.vmid
         expected_state = options.expected_vm_status or "running"
 
-        modes = {
+        return {
             "cluster": self.check_cluster_status,
             "version": self.check_version,
             "cpu": self.check_cpu,
             "memory": self.check_memory,
             "swap": self.check_swap,
-            "storage": lambda: self.check_storage(options.name),
+            "storage": partial(self.check_storage, options.name),
             "io-wait": self.check_io_wait,
             "updates": self.check_updates,
             "services": self.check_services,
             "subscription": self.check_subscription,
-            "vm": lambda: self.check_vm_status(guest, expected_state=expected_state),
-            "vm-status": lambda: self.check_vm_status(
-                guest, expected_state=expected_state, only_status=True
+            "vm": partial(self.check_vm_status, guest, expected_state=expected_state),
+            "vm-status": partial(
+                self.check_vm_status, guest, expected_state=expected_state, only_status=True
             ),
             "replication": self.check_replication,
             "disk-health": self.check_disks,
             "ceph-health": self.check_ceph_health,
-            "zfs-health": lambda: self.check_zfs_health(options.name),
-            "zfs-fragmentation": lambda: self.check_zfs_fragmentation(options.name),
+            "zfs-health": partial(self.check_zfs_health, options.name),
+            "zfs-fragmentation": partial(self.check_zfs_fragmentation, options.name),
             "backup": self.check_vzdump_backup,
-            "snapshot-age": lambda: self.check_snapshot_age(guest),
-            "network-status": lambda: self.check_network_status(options.name),
+            "snapshot-age": partial(self.check_snapshot_age, guest),
+            "network-status": partial(self.check_network_status, options.name),
             "task-queue": self.check_task_queue,
             "certificate": self.check_certificate,
         }
+
+    def check(self) -> None:
+        """Execute the real check command."""
+        if self.options.check_setup:
+            self.check_setup()
+
+        self.check_result = CheckState.OK
+
         # io_wait and vm_status are old spellings
-        modes[options.mode.replace("_", "-")]()
+        self._get_checks()[self.options.mode.replace("_", "-")]()
 
         self.check_output()
 
@@ -1680,6 +1823,14 @@ class CheckPVE:
                 "certificate",
             ),
             help="Mode to use.",
+        )
+
+        check_opts.add_argument(
+            "--check-setup",
+            dest="check_setup",
+            action="store_true",
+            default=False,
+            help="Test connection, login and privileges of the API user and exit",
         )
 
         check_opts.add_argument(
@@ -1830,11 +1981,15 @@ class CheckPVE:
             or options.api_token_file
         ):
             missing.append("--password, --api-password-file, --api-token or --api-token-file")
-        if not options.mode:
+        if not options.mode and not options.check_setup:
             missing.append("--mode")
 
         if missing:
             p.error(f"The following arguments are required: {', '.join(missing)}")
+
+        if options.check_setup:
+            self.options = options
+            return options
 
         if not options.node and options.mode not in [
             "cluster",
@@ -1885,6 +2040,9 @@ class CheckPVE:
         self.__cookies = {}
 
         self.parse_args()
+
+        if self.options.check_setup:
+            self.output = self._setup_failed
 
         if self.options.api_insecure:
             # disable urllib3 warning about insecure requests

@@ -3,7 +3,7 @@
 import shlex
 import sys
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,6 +25,14 @@ VM = {
     "maxdisk": 10,
 }
 NODES = [{"type": "node", "node": "n1", "status": "online"}]
+PERMISSIONS = {
+    "/": {"Sys.Audit": 1},
+    "/nodes": {"Sys.Audit": 1},
+    "/storage": {"Datastore.Audit": 1},
+    "/vms": {"VM.Audit": 1},
+    "/sdn/zones/localnetwork": {"SDN.Audit": 1},
+    "/pool": {"Pool.Audit": 0},
+}
 HALF_USED_MEMORY = {"nodes/n1/status": {"memory": {"used": 4 * GIB, "total": 8 * GIB}}}
 
 
@@ -41,6 +49,26 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             }
         ]
     }
+
+
+def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[int, str]:
+    """Run the plugin against a fake API and return exit code and output."""
+
+    def fake_get(url: str, **kwargs: Any) -> MagicMock:
+        data = api[url.split("/api2/json/")[1]]
+        if isinstance(data, int):
+            return MagicMock(ok=False, status_code=data, reason="error")
+        params = kwargs.get("params") or {}
+        if "since" in params:
+            data = [task for task in data if task["starttime"] >= params["since"]]
+        return MagicMock(ok=True, json=lambda: {"data": data})
+
+    argv = ["check_pve.py", "-e", "pve", "-u", "icinga@pve", "-t", "id=secret", *shlex.split(args)]
+    with patch.object(sys, "argv", argv), patch("check_pve.requests.get", fake_get):
+        with pytest.raises(SystemExit) as result:
+            main()
+
+    return result.value.code, capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -384,22 +412,70 @@ def test_exit_code_and_output(
     capsys: pytest.CaptureFixture,
 ) -> None:
     """Check exit code and output."""
+    code, output = run(args, api, capsys)
 
-    def fake_get(url: str, **kwargs: Any) -> MagicMock:
-        data = api[url.split("/api2/json/")[1]]
-        if isinstance(data, int):
-            return MagicMock(ok=False, status_code=data, reason="error")
-        params = kwargs.get("params") or {}
-        if "since" in params:
-            data = [task for task in data if task["starttime"] >= params["since"]]
-        return MagicMock(ok=True, json=lambda: {"data": data})
-
-    argv = ["check_pve.py", "-e", "pve", "-u", "icinga@pve", "-t", "id=secret", *shlex.split(args)]
-    with patch.object(sys, "argv", argv), patch("check_pve.requests.get", fake_get):
-        with pytest.raises(SystemExit) as result:
-            main()
-
-    output = capsys.readouterr().out
     assert output.startswith(f"{CheckState(exit_code).name} - ")
     assert expected_output in output
-    assert result.value.code == exit_code
+    assert code == exit_code
+
+
+@pytest.mark.parametrize(
+    "version, changes, exit_code, expected",
+    [
+        pytest.param("9.3.1", {}, 0, [], id="all privileges"),
+        pytest.param("9.3.1", {"/vms": {}}, 1, ["FAILED VM.Audit on /vms"], id="basic missing"),
+        pytest.param("9.3.1", {"/pool": {}}, 0, ["WARNING Pool.Audit on /pool"], id="optional"),
+        pytest.param("9.2.30", {}, 0, ["WARNING Sys.Modify on /nodes"], id="old version"),
+    ],
+)
+def test_check_setup_privileges(
+    version: str,
+    changes: Dict[str, Dict],
+    exit_code: int,
+    expected: List[str],
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """Check which privileges are reported as missing."""
+    api = {
+        "version": {"version": version},
+        "cluster/resources": NODES,
+        "access/permissions": {**PERMISSIONS, **changes},
+    }
+    code, output = run("--check-setup", api, capsys)
+
+    lines = [" ".join(line.split()) for line in output.splitlines()]
+    assert [line for line in lines if line.endswith(" is missing")] == [
+        f"{entry} is missing" for entry in expected
+    ]
+    for entry in expected:
+        assert f"--append --privs {entry.split()[1]}\n" in output
+    assert "secret" not in output
+    assert code == exit_code
+
+
+@pytest.mark.parametrize(
+    "args, api, expected_output",
+    [
+        pytest.param("", {"version": 401}, "realm", id="failed login"),
+        pytest.param(
+            "-n n2",
+            {
+                "version": {"version": "9.3.1"},
+                "cluster/resources": NODES,
+                "access/permissions": {**PERMISSIONS, "/nodes/n2": {"Sys.Audit": 1}},
+            },
+            "Available nodes: n1",
+            id="unknown node",
+        ),
+    ],
+)
+def test_check_setup_failure(
+    args: str, api: Dict[str, Any], expected_output: str, capsys: pytest.CaptureFixture
+) -> None:
+    """Check that problems are explained and result in exit code 1."""
+    code, output = run(f"--check-setup {args}", api, capsys)
+
+    assert "FAILED" in output
+    assert expected_output in output
+    assert "is missing" not in output
+    assert code == 1
