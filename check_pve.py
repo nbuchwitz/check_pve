@@ -52,6 +52,9 @@ VERSION = "2.0.0"
 CHECK_API_TIMEOUT = 30
 BACKUP_AGE_TIMEOUT = 45
 
+# Seconds a backup job may take to start
+BACKUP_START_TOLERANCE = 300
+
 # Failed backup tasks for which the log is read
 MAX_FAILED_BACKUPS = 10
 
@@ -1874,10 +1877,9 @@ class CheckPVE:
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
         delta = self._get_backup_time_frame()
-        tasks, unreadable = self._get_task_history(delta, typefilter="vzdump")
+        started, unreadable = self._get_task_history(delta, typefilter="vzdump", source="all")
 
-        # absent status = job still running
-        tasks = [t for t in tasks if "status" in t]
+        tasks = [t for t in started if t.get("status", "RUNNING") != "RUNNING"]
         failed = [t for t in tasks if self._is_task_failed(t["status"])]
         self.check_message = (
             f"{len(tasks) - len(failed)} backup tasks successful, {len(failed)} backup tasks "
@@ -1896,7 +1898,9 @@ class CheckPVE:
         except RequestError as e:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not check for guests without backup: {e.message}"
-            return
+            if isinstance(e, NoResponseError):
+                return
+            uncovered = set()
 
         if uncovered:
             self.raise_result(CheckState.WARNING)
@@ -1904,6 +1908,65 @@ class CheckPVE:
                 "\nThere are unignored guests not covered by any backup schedule: "
                 + ", ".join(map(str, sorted(uncovered)))
             )
+
+        try:
+            self._check_missed_backups(delta, started, unreadable)
+        except RequestError as e:
+            self.raise_result(CheckState.UNKNOWN)
+            self.check_message += f"\nCould not check for missed backup jobs: {e.message}"
+
+    def _check_missed_backups(self, delta: float, tasks: List[Dict], unreadable: List[str]) -> None:
+        """Report jobs without any backup task since their last planned run.
+
+        Tasks do not contain the job which started them, so each backup counts for all jobs.
+        """
+        nodes = [self.options.node] if self.options.node else sorted(self._get_nodes())
+        nodes = [node for node in nodes if node not in unreadable]
+        for job in self.api.get("cluster/backup"):
+            if not int(job.get("enabled", 1)) or not job.get("schedule"):
+                continue
+
+            if job.get("all"):
+                expected = [node for node in nodes if job.get("node") in (None, node)]
+            else:
+                # Only nodes with guests of the job start a task
+                expected = [] if self.options.node or unreadable else ["any node"]
+            planned = self._get_last_planned_run(job["schedule"], delta) if expected else None
+            if planned is None:
+                continue
+
+            # The scheduler does not start a job again while it is running
+            active = {
+                task["node"]
+                for task in tasks
+                if task["starttime"] >= planned or task.get("status", "RUNNING") == "RUNNING"
+            }
+            missed = [node for node in expected if node not in active]
+            if missed and (job.get("all") or not active):
+                self.raise_result(CheckState.WARNING)
+                time = datetime.fromtimestamp(planned).strftime("%Y-%m-%d %H:%M")
+                self.check_message += (
+                    f"\nNo backup since the planned run of job '{job['id']}' at {time} "
+                    f"on {', '.join(missed)}"
+                )
+
+    def _get_last_planned_run(self, schedule: str, delta: float) -> Optional[int]:
+        """Get the time of the last run within the time frame which should have started by now."""
+        now = int(datetime.now().timestamp())
+        start = int(now - delta)
+        planned = None
+        while True:
+            events = self.api.get(
+                "cluster/jobs/schedule-analyze",
+                # The API does not return more than 100 events
+                params={"schedule": schedule, "starttime": start, "iterations": 100},
+            )
+            times = [event["timestamp"] for event in events]
+            due = [time for time in times if time <= now - BACKUP_START_TOLERANCE]
+            if due:
+                planned = start = due[-1]
+            if len(due) < 100:
+                return planned
 
     def _unscheduled_guests(self) -> Set[int]:
         """Find guests without a schedule after applying exclusions and the node filter."""
@@ -2216,7 +2279,7 @@ def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
         "--ignore-no-backup",
         dest="ignore_no_backup",
         action="store_true",
-        help="Ignore not backed up VMs in backup check",
+        help="Ignore guests without backup schedule and missed backup jobs",
         default=False,
     )
 
