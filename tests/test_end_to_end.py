@@ -1310,6 +1310,15 @@ def test_login(args: str, url: str, headers: Dict[str, str], cookies: Dict[str, 
     assert get.call_args.kwargs["cookies"] == cookies
 
 
+def test_check_setup_without_node_data(capsys: pytest.CaptureFixture) -> None:
+    """Check that the setup is not OK if the nodes can not be read."""
+    api = {"version": {"version": "9.1"}, "cluster/resources": None}
+    code, output = run("--check-setup", api, capsys)
+
+    assert "FAILED   Could not fetch cluster resources" in output
+    assert code == 1
+
+
 def test_check_setup_pbs(capsys: pytest.CaptureFixture) -> None:
     """Check that only the privileges and commands of the Backup Server are shown."""
     api = {"version": {"version": "4.1"}, "access/permissions": {"/": {"Sys.Audit": True}}}
