@@ -94,11 +94,29 @@ def guest(vmid: int, name: str, mem: int = 10, **values: Any) -> Dict[str, Any]:
     }
 
 
+def minute(timestamp: float) -> str:
+    """Get the local time as shown in the output."""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
+
+
+def failed_backup(node: str, starttime: float = NOW) -> Dict[str, Any]:
+    """Get a failed backup task, its log is at nodes/<node>/tasks/UPID/log."""
+    return {
+        "type": "vzdump",
+        "node": node,
+        "upid": "UPID",
+        "id": "",
+        "starttime": starttime,
+        "status": "job errors",
+    }
+
+
 def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[int, str]:
     """Run the plugin against a fake API and return exit code and output."""
 
     def fake_get(url: str, **kwargs: Any) -> MagicMock:
-        data = api[url.split("/api2/json/")[1]]
+        path = url.split("/api2/json/")[1]
+        data = api.get(path, 403) if path.endswith("/log") else api[path]
         if isinstance(data, Exception):
             raise data
         if isinstance(data, bytes):
@@ -517,9 +535,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
                     {"type": "node", "node": "n1", "status": "online"},
                     {"type": "node", "node": "n2", "status": "online"},
                 ],
-                "nodes/n1/tasks": [
-                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
-                ],
+                "nodes/n1/tasks": [failed_backup("n1")],
                 "nodes/n2/tasks": requests.exceptions.ReadTimeout(),
             },
             2,
@@ -533,9 +549,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
                     {"type": "node", "node": "n1", "status": "online"},
                     {"type": "node", "node": "n2", "status": "online"},
                 ],
-                "nodes/n1/tasks": [
-                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
-                ],
+                "nodes/n1/tasks": [failed_backup("n1")],
                 "cluster/backup-info/not-backed-up": 500,
             },
             2,
@@ -546,9 +560,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "-m backup -n n1 --ignore-pools test",
             {
                 "cluster/resources": [{"type": "node", "node": "n1", "status": "online"}],
-                "nodes/n1/tasks": [
-                    {"node": "n1", "type": "vzdump", "starttime": NOW, "status": "error"}
-                ],
+                "nodes/n1/tasks": [failed_backup("n1")],
                 "cluster/backup-info/not-backed-up": [{"vmid": 100}],
                 "pools": [],
                 "pools/test": 500,
@@ -556,6 +568,33 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             2,
             "Unable to fetch members of pool 'test'",
             id="failed backup and unknown pool",
+        ),
+        pytest.param(
+            "-m backup --ignore-no-backup",
+            {
+                "cluster/resources": [
+                    {"type": "node", "node": "n1", "status": "online"},
+                    {"type": "node", "node": "n2", "status": "online"},
+                ],
+                "nodes/n1/tasks": [{**failed_backup("n1", NOW - 60), "status": "hook failed"}],
+                "nodes/n2/tasks": [failed_backup("n2", NOW - 120)],
+                "nodes/n1/tasks/UPID/log": [
+                    {"n": 1, "t": "INFO: Starting Backup of VM 101 (qemu)"},
+                    {"n": 2, "t": "ERROR: VM 101 not running"},
+                    {"n": 3, "t": "ERROR: Backup of VM 101 failed - no space left"},
+                    {"n": 4, "t": "INFO: Finished Backup of VM 102 (00:00:05)"},
+                    {"n": 5, "t": "ERROR: Backup of VM 103 failed - timeout"},
+                    {"n": 6, "t": "TASK ERROR: job errors"},
+                ],
+                "nodes/n2/tasks/UPID/log": 403,
+            },
+            2,
+            "0 backup tasks successful, 2 backup tasks failed within the last 86400.0s\n"
+            f"- Guest 101 on node 'n1' at {minute(NOW - 60)}: no space left\n"
+            f"- Guest 103 on node 'n1' at {minute(NOW - 60)}: timeout\n"
+            f"- Job on node 'n1' at {minute(NOW - 60)}: hook failed\n"
+            f"- Job on node 'n2' at {minute(NOW - 120)}: job errors",
+            id="reasons of failed backups",
         ),
         pytest.param(
             "--product pbs -m jobs",
@@ -659,7 +698,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "-m backup",
             {
                 "cluster/resources": NODES,
-                "nodes/n1/tasks": [{"type": "vzdump", "status": "job errors", "starttime": NOW}],
+                "nodes/n1/tasks": [failed_backup("n1")],
                 "cluster/backup-info/not-backed-up": [{"vmid": 100}],
             },
             2,
@@ -949,7 +988,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
                 "cluster/resources": NODES,
                 "nodes/n1/tasks": [
                     *[{"type": "vzdump", "status": "OK", "starttime": NOW}] * 10000,
-                    {"type": "vzdump", "status": "job errors", "starttime": NOW - 60},
+                    failed_backup("n1", NOW - 60),
                 ],
             },
             2,

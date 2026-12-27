@@ -49,6 +49,9 @@ VERSION = "2.0.0"
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
 
+# Failed backup tasks for which the log is read
+MAX_FAILED_BACKUPS = 10
+
 UNIT_SCALE = {
     "GB": 10**9,
     "MB": 10**6,
@@ -1849,13 +1852,14 @@ class CheckPVE:
 
         # absent status = job still running
         tasks = [t for t in tasks if "status" in t]
-        failed = len([t for t in tasks if self._is_task_failed(t["status"])])
-        success = len(tasks) - failed
-        self.check_message = f"{success} backup tasks successful, {failed} backup tasks failed"
-
-        if failed > 0:
+        failed = [t for t in tasks if self._is_task_failed(t["status"])]
+        self.check_message = (
+            f"{len(tasks) - len(failed)} backup tasks successful, {len(failed)} backup tasks "
+            f"failed within the last {delta}s"
+        )
+        if failed:
             self.raise_result(CheckState.CRITICAL)
-        self.check_message += f" within the last {delta}s"
+            self._list_failed_backups(failed)
         self._report_unreadable_tasks(unreadable)
 
         if not self.options.ignore_no_backup:
@@ -1891,6 +1895,44 @@ class CheckPVE:
                         "\nThere are unignored guests not covered by any backup schedule: "
                         + ", ".join(map(str, remaining_not_backed_up))
                     )
+
+    def _list_failed_backups(self, tasks: List[Dict]) -> None:
+        """Add the reasons of failed backup tasks to the message, the latest first."""
+        tasks = sorted(tasks, key=lambda task: task["starttime"], reverse=True)
+        api_available = True
+        for task in tasks[:MAX_FAILED_BACKUPS]:
+            log = []
+            if api_available:
+                try:
+                    log = self.api.get(
+                        f"nodes/{task['node']}/tasks/{task['upid']}/log",
+                        # The default limit is 50
+                        params={"limit": 1000000},
+                        # Do not delay the result for too long, as the reasons are informational
+                        timeout=5,
+                    )
+                except NoResponseError:
+                    api_available = False
+                except RequestError:
+                    pass
+
+            # A task can contain the backups of several guests
+            errors = [
+                match.groups()
+                for line in log
+                if (match := re.match(r"ERROR: Backup of VM (\d+) failed - (.*)", line["t"]))
+            ]
+            # The job itself can fail in addition to its backups, e.g. because of a hook script
+            if not errors or task["status"] != "job errors":
+                errors.append((task.get("id") if not errors else None, task["status"]))
+
+            started = datetime.fromtimestamp(task["starttime"]).strftime("%Y-%m-%d %H:%M")
+            for vmid, reason in errors:
+                guest = f"Guest {vmid} on" if vmid else "Job on"
+                self.check_message += f"\n- {guest} node '{task['node']}' at {started}: {reason}"
+
+        if len(tasks) > MAX_FAILED_BACKUPS:
+            self.check_message += f"\n- {len(tasks) - MAX_FAILED_BACKUPS} older failed tasks"
 
     @check_mode(
         "snapshot-age", needs_node=False, metrics=(Metric("snapshot_age_<guest>_<snapshot>"),)
