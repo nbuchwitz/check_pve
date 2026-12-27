@@ -1997,3 +1997,16 @@ def test_backup_age_deadline(capsys: pytest.CaptureFixture) -> None:
     assert code == 2
     assert "ds1:vm/100" in output
     assert "time limit" in output
+
+
+def test_subscription_calendar_days(capsys: pytest.CaptureFixture) -> None:
+    """A subscription due tomorrow has one day left even after noon."""
+    from datetime import datetime
+
+    data = {"status": "active", "productname": "PVE", "nextduedate": "2026-03-01"}
+    with patch("check_pve.datetime", wraps=datetime) as clock:
+        clock.today.return_value = datetime(2026, 2, 28, 17)
+        api = {"nodes/n1/subscription": data}
+        code, output = run("-m subscription -n n1 -w 2 -c 1", api, capsys)
+    assert code == 1
+    assert "expire in 1 day (" in output
