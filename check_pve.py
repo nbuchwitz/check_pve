@@ -655,11 +655,13 @@ class CheckPVE:
                 key = "fragmentation"
                 if name is None:
                     key += f"_{pool['name']}"
-                self.add_perfdata(key, pool["frag"])
 
-                threshold_name = f"fragmentation_{name}"
+                threshold_name = f"fragmentation_{pool['name']}"
                 threshold_warning = self.threshold_warning(threshold_name)
                 threshold_critical = self.threshold_critical(threshold_name)
+                self.add_perfdata(
+                    key, pool["frag"], warning=threshold_warning, critical=threshold_critical
+                )
 
                 if threshold_critical is not None and pool["frag"] > float(
                     threshold_critical.value
