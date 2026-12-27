@@ -313,7 +313,7 @@ The default port is 8007 and `--node` is not needed. List all options with:
 **Check cluster health**
 ```
 ./check_pve.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m cluster
-OK - Cluster 'proxmox1' is healthy
+OK - Cluster 'proxmox1' is healthy|nodes_total=3;;;0; nodes_online=3;;;0;
 ```
 
 **Check QDevice**
@@ -327,19 +327,19 @@ OK - QDevice is connected to 192.0.2.10:5403
 **Check PVE version**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m version -V 5.0.0
-OK - Your pve instance version '5.2' (0fcd7879) is up to date
+OK - Your PVE instance version '5.2' (0fcd7879) is up to date
 ```
 
 **Check CPU load**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m cpu -n node1
-OK - CPU usage is 2.4%|usage=2.4%;;
+OK - CPU usage is 2.4 %|usage=2.4%;;;0;
 ```
 
 **Check memory usage**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m memory -n node1
-OK - Memory usage is 37.44%|usage=37.44%;; used=96544.72MB;;;257867.91
+OK - Memory usage is 37.44 %|usage=37.44%;;;0; used=96544.72MiB;;;0;257867.91
 ```
 
 **Check for updates**
@@ -356,7 +356,7 @@ OK - 6 pending updates
 **Check disk-health**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m disk-health -n node1
-OK - All disks are healthy|wearout_sdb=96%;; wearout_sdc=96%;; wearout_sdd=96%;; wearout_sde=96%;;
+OK - All disks are healthy|wearout_sdb=96%;;;0; wearout_sdc=96%;;;0; wearout_sdd=96%;;;0; wearout_sde=96%;;;0;
 ```
 
 With thresholds, the check also warns about worn SSDs. The values are the remaining lifetime in percent:
@@ -384,19 +384,19 @@ Use `-w usage_local:90` to set a limit for one storage or `--ignore-storage <NAM
 Check a single storage:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 --name local
-OK - Storage usage is 54.23%|usage=54.23%;; used=128513.11MB;;;236980.36
+OK - Usage of storage 'local' is 54.23 %|usage=54.23%;;;0; used=128513.11MiB;;;0;236980.36
 
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 --name vms-disx
-CRITICAL - Storage 'vms-disx' doesn't exist on node 'node01'
+CRITICAL - Storage 'vms-disx' doesn't exist on node 'node1'
 
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 --name pbs-disk
-CRITICAL - Storage 'pbs-disk' is inactive on node 'node01'
+CRITICAL - Storage 'pbs-disk' is inactive on node 'node1'
 ```
 
 **Check subscription status**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m subscription -n node1 -w 50 -c 10
-OK - Subscription of level 'Community' is valid until 2019-01-09
+OK - Community is valid until 2028-01-09
 ```
 
 **Check VMs and containers**
@@ -418,34 +418,34 @@ Set limits per guest with `-w memory_101:90`. Exclude guests with `--ignore-vmid
 Select a guest by `--name` or `--vmid`. If several guests share a name, `vm` and `vm-status` return UNKNOWN. Use the VMID to select one.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm
-OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;; memory=8.33%;;
+OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;;;0; memory=8.33%;;;0;
 ```
 
 The same command accepts a container name. Only containers report disk usage.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-lxc
-OK - LXC 'test-lxc' on node 'node1' is running|cpu=0.11%;; memory=13.99%;;
+OK - LXC 'test-lxc' is running on node 'node1'|cpu=0.11%;;;0; memory=13.99%;;;0; disk=5.0%;;;0;
 ```
 
 With memory thresholds:
 ```
-./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm -w 50 -c 80
-OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;; memory=40.33%;50.0;80.0
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm -w memory:50 -c memory:80
+OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;;;0; memory=40.33%;50.0;80.0;0;
 ```
 
 For a single guest, `--node` warns if the guest runs elsewhere.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm -n node1 --name test-vm
-OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;; memory=8.33%;;
+OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;;;0; memory=8.33%;;;0;
 
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm -n node1 --name test-vm
-WARNING - VM 'test-vm' is running on node 'node2' instead of 'node1'|cpu=1.85%;; memory=8.33%;;
+WARNING - VM 'test-vm' is running, but located on node 'node2' instead of 'node1'|cpu=1.85%;;;0; memory=8.33%;;;0;
 ```
 
 Use `--ignore-vm-status` to check usage alone.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm --ignore-vm-status
-OK - VM 'test-vm' is not running
+OK - VM 'test-vm' is stopped (expected: running)
 ```
 
 Specify the expected VM status:
@@ -461,7 +461,7 @@ For host checks, `vm-status` accepts the same guest options as `vm` and skips us
 **Check swap usage**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m swap -n pve
-OK - Swap usage is 0.0 %|usage=0.0%;; used=0.0MB;;;8192.0
+OK - Swap usage is 0.0 %|usage=0.0%;;;0; used=0.0MiB;;;0;8192.0
 ```
 
 **Check storage replication status**
@@ -499,13 +499,13 @@ A pool which is not online is CRITICAL. An online pool with data errors is a WAR
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m zfs-fragmentation -n pve -w 40 -c 60
 CRITICAL - 2 of 2 ZFS pools are above fragmentation thresholds:
 - rpool (71 %) is CRITICAL
-- diskpool (50 %) is WARNING|fragmentation_diskpool=50%;40.0;60.0 fragmentation_rpool=71%;40.0;60.0
+- diskpool (50 %) is WARNING|fragmentation_diskpool=50%;40.0;60.0;0; fragmentation_rpool=71%;40.0;60.0;0;
 ```
 
 Check for specific pool:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m zfs-fragmentation -n pve --name diskpool -w 40 -c 60
-WARNING - Fragmentation of ZFS pool 'diskpool' is above thresholds: 50 %|fragmentation=50%;40.0;60.0
+WARNING - Fragmentation of ZFS pool 'diskpool' is above thresholds: 50 %|fragmentation=50%;40.0;60.0;0;
 ```
 
 **Check VZDump Backups**
@@ -594,25 +594,25 @@ OK - All network interfaces on node 'node1' are healthy
 Check cluster-wide task queue:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue
-OK - Cluster: 2 tasks running (1 backup, 1 qmigrate)|running_tasks=2;; failed_tasks=0;0;
+OK - Cluster: 2 tasks running (1 backup, 1 qmigrate)|running_tasks=2;;;0; failed_tasks=0;0;;0;
 ```
 
 Use `-n` to check one node. Both `task-queue` and `snapshot-age` return UNKNOWN for a missing node.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -n node1
-OK - Node 'node1': 1 tasks running (1 backup)|running_tasks=1;; failed_tasks=0;0;
+OK - Node 'node1': 1 tasks running (1 backup)|running_tasks=1;;;0; failed_tasks=0;0;;0;
 ```
 
 By default, a single failed task results in WARNING. Set limits for running and failed tasks with `-w` and `-c`:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -w running_tasks:5,failed_tasks:3 -c running_tasks:10,failed_tasks:5
-WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_tasks=6;5.0;10.0 failed_tasks=0;3.0;5.0
+WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_tasks=6;5.0;10.0;0; failed_tasks=0;3.0;5.0;0;
 ```
 
 By default, only the last 25 tasks of each node are checked. Check all tasks started within the last hour:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -c delta:3600
-OK - Cluster: 0 tasks running within the last 3600.0s|running_tasks=0;; failed_tasks=0;0;
+OK - Cluster: 0 tasks running within the last 3600.0s|running_tasks=0;;;0; failed_tasks=0;0;;0;
 ```
 
 **Check SSL certificates**
@@ -620,19 +620,19 @@ OK - Cluster: 0 tasks running within the last 3600.0s|running_tasks=0;; failed_t
 Check all cluster node certificates (checks pveproxy-ssl.pem if present, otherwise pve-ssl.pem):
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate
-OK - All certificates on 3 node(s) are valid|days_left=180;30:;7:
+OK - All certificates on 3 node(s) are valid|days_left=180;30:;7:;0;
 ```
 
 Check specific node certificate:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate -n node1
-OK - Certificate on node 'node1' is valid|days_left=180;30:;7:
+OK - Certificate on node 'node1' is valid|days_left=180;30:;7:;0;
 ```
 
 With custom thresholds (default: warning=30 days, critical=7 days):
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m certificate -w 60 -c 14
-WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 days|days_left=45;60.0:;14.0:
+WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 days|days_left=45;60.0:;14.0:;0;
 ```
 
 ### Proxmox Backup Server
@@ -704,7 +704,7 @@ For `vm`, a single limit applies to all usage metrics. To set separate limits, u
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm -w memory:50 -c cpu:50,memory:80
-OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;50.0; memory=40.33%;50.0;80.0
+OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;;50.0;0; memory=40.33%;50.0;80.0;0;
 ```
 
 An unknown metric returns UNKNOWN and lists the available metrics.
