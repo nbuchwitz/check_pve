@@ -223,7 +223,7 @@ class ProxmoxAPI:
     def _get_file_line(filename: str) -> str:
         """Read the first line of a file and return it without the newline."""
         with open(filename) as file:
-            return file.readline().strip()
+            return file.readline().rstrip("\r\n")
 
     def get(
         self, path: str, params: Optional[Dict] = None, timeout: float = CHECK_API_TIMEOUT
