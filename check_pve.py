@@ -59,19 +59,6 @@ UNIT_SCALE = {
 }
 
 
-def compare_thresholds(
-    threshold_warning: Dict, threshold_critical: Dict, comparator: Callable
-) -> bool:
-    """Perform sanity checks on thresholds parameters (used for argparse validation)."""
-    for key in {*threshold_warning, *threshold_critical}:
-        warning = threshold_warning.get(key, threshold_warning.get(None))
-        critical = threshold_critical.get(key, threshold_critical.get(None))
-        if warning and critical and not comparator(warning, critical):
-            return False
-
-    return True
-
-
 class CheckState(Enum):
     """Check return values."""
 
@@ -91,56 +78,58 @@ def exit_with_state(state: CheckState, message: str) -> None:
     sys.exit(state.value)
 
 
-class CheckThreshold:
-    """Threshold representation used by the check command."""
+class Thresholds(NamedTuple):
+    """Limits which apply to a metric."""
 
-    def __init__(self, value: float) -> None:
-        self.value = value
+    warning: Optional[float] = None
+    critical: Optional[float] = None
+    lower: bool = False
 
-    def __eq__(self, other: "CheckThreshold") -> bool:
-        """Threshold is equal to given one."""
-        return self.value == other.value
+    def get_state(self, value: float) -> CheckState:
+        """Compare a value with the limits."""
+        for limit, state in (
+            (self.critical, CheckState.CRITICAL),
+            (self.warning, CheckState.WARNING),
+        ):
+            if limit is not None and (value < limit if self.lower else value > limit):
+                return state
 
-    def __lt__(self, other: "CheckThreshold") -> bool:
-        """Threshold is lower to given one."""
-        return self.value < other.value
+        return CheckState.OK
 
-    def __le__(self, other: "CheckThreshold") -> bool:
-        """Threshold is lower or equal to given one."""
-        return self.value <= other.value
+    def __str__(self) -> str:
+        """Return the limits in the format of the performance data."""
+        suffix = ":" if self.lower else ""
+        return ";".join(
+            "" if limit is None else f"{limit}{suffix}" for limit in (self.warning, self.critical)
+        )
 
-    def __gt__(self, other: "CheckThreshold") -> bool:
-        """Threshold is greater than given one."""
-        return self.value > other.value
 
-    def __ge__(self, other: "CheckThreshold") -> bool:
-        """Threshold is greater or equal than given one."""
-        return self.value >= other.value
+NO_THRESHOLDS = Thresholds()
 
-    def check(self, value: float, lower: bool = False) -> bool:
-        """Check threshold value as upper or lower boundary for given value."""
-        if lower:
-            return value < self.value
 
-        return value > self.value
+class Metric(NamedTuple):
+    """Metric which can have thresholds. Variable parts of the name are in angle brackets."""
 
-    @staticmethod
-    def threshold_type(arg: str) -> Dict[str, "CheckThreshold"]:
-        """Convert string argument(s) to threshold dict."""
-        thresholds = {}
+    name: str
+    lower: bool = False
+    # Metric whose thresholds apply if this one has none
+    fallback: Optional[str] = None
+    # Ignore thresholds without a name
+    named_only: bool = False
+    # Use thresholds without a name only with (True) or without (False) -M
+    scaled: Optional[bool] = None
 
-        try:
-            thresholds[None] = CheckThreshold(float(arg))
-        except ValueError:
-            for t in arg.split(","):
-                m = re.fullmatch(r"([\w.-]+):([0-9.]+)", t.strip())
+    def matches(self, name: str) -> bool:
+        """Check if this is the metric with the given name."""
+        return re.fullmatch(re.sub("<.+?>", ".+", self.name), name) is not None
 
-                if m:
-                    thresholds[m.group(1)] = CheckThreshold(float(m.group(2)))
-                else:
-                    raise argparse.ArgumentTypeError(f"Invalid threshold format: {t}")  # noqa: B904
+    def uses_unnamed(self, values_mb: bool) -> bool:
+        """Check if thresholds without a name apply to this metric."""
+        return not self.named_only and self.scaled in (None, values_mb)
 
-        return thresholds
+
+# Their units differ, so thresholds without a name only apply to one of them
+USAGE_METRICS = (Metric("usage", scaled=False), Metric("used", scaled=True))
 
 
 class RequestError(Exception):
@@ -351,19 +340,26 @@ class CheckMode(NamedTuple):
     needs_node: bool
     needs_name: bool
     needs_guest: bool
-    lower_limits: bool
-    lower_metrics: Tuple[str, ...]
-    metrics: Tuple[str, ...]
+    metrics: Tuple[Metric, ...]
 
-    def is_lower_limit(self, metric: Optional[str]) -> bool:
-        """Check if thresholds of the metric are lower limits."""
-        return self.lower_limits or (metric or "").startswith(self.lower_metrics)
+    def get_metric(self, name: str) -> Optional[Metric]:
+        """Get the metric with the given name."""
+        return next((metric for metric in self.metrics if metric.matches(name)), None)
 
-    def is_known_metric(self, name: str) -> bool:
-        """Check if the mode has a metric with this name."""
-        return any(
-            re.fullmatch(re.sub("<.+?>", ".+", metric), name) is not None for metric in self.metrics
+    def get_thresholds(self, options: argparse.Namespace, name: str) -> Thresholds:
+        """Get the thresholds for a metric, including its fallback and those without a name."""
+        metric = self.get_metric(name)
+        names = [name]
+        if metric.fallback:
+            names.append(metric.fallback)
+        if metric.uses_unnamed(options.values_mb):
+            names.append(None)
+
+        warning, critical = (
+            next((limits[key] for key in names if key in limits), None)
+            for limits in (options.threshold_warning, options.threshold_critical)
         )
+        return Thresholds(warning, critical, metric.lower)
 
 
 # All spellings of the check modes for each product
@@ -377,21 +373,12 @@ def check_mode(
     needs_node: bool = True,
     needs_name: bool = False,
     needs_guest: bool = False,
-    lower_limits: bool = False,
-    lower_metrics: Tuple[str, ...] = (),
-    metrics: Tuple[str, ...] = (),
+    metrics: Tuple[Metric, ...] = (),
 ) -> Callable:
-    """Make a method available as check mode. Aliases are old spellings of the name.
-
-    Thresholds are lower limits for all metrics with lower_limits, or only for those starting
-    with one of lower_metrics. The metrics are the names which can be used for thresholds, with
-    variable parts in angle brackets.
-    """
+    """Make a method available as check mode. Aliases are old spellings of the name."""
 
     def register(check: Callable) -> Callable:
-        mode = CheckMode(
-            name, check, needs_node, needs_name, needs_guest, lower_limits, lower_metrics, metrics
-        )
+        mode = CheckMode(name, check, needs_node, needs_name, needs_guest, metrics)
         for product in products:
             CHECK_MODES[product].update({spelling: mode for spelling in (name, *aliases)})
         return check
@@ -443,36 +430,25 @@ class CheckPVE:
     def _check_usage(self, result: Union[Dict, float], message: str, metric: str = "usage") -> None:
         """Check a fraction, or a dict with used and total bytes."""
         if isinstance(result, dict):
-            values = {
-                "usage": self.get_value(result["used"], result["total"]),
-                "used": self.get_value(result["used"]),
-            }
-            perfdata_args = {
-                "used": {"max": self.get_value(result["total"]), "unit": self.options.unit}
-            }
+            total = self.get_value(result["total"])
+            used = self.get_value(result["used"])
+            usage = self.get_value(result["used"], result["total"])
+            self._check_metric("usage", usage)
+            self._check_metric("used", used, unit=self.options.unit, max_value=total)
+            shown = f"{used} {self.options.unit}" if self.options.values_mb else f"{usage} %"
         else:
-            values = {metric: round(float(result) * 100, 2)}
-            perfdata_args = {}
+            usage = round(float(result) * 100, 2)
+            self._check_metric(metric, usage)
+            shown = f"{usage} %"
 
-        # Units differ, so unnamed thresholds only apply to the metric in the message
-        if self.options.values_mb and "used" in values:
-            primary = "used"
-            message += f" {values[primary]} {self.options.unit}"
-        else:
-            primary = next(iter(values))
-            message += f" {values[primary]} %"
+        self.check_message = f"{message} {shown}"
 
-        self.check_message = message
-        self.check_result = CheckState.OK
-        for metric, value in values.items():
-            warning = self.threshold_warning(metric, use_default=metric == primary)
-            critical = self.threshold_critical(metric, use_default=metric == primary)
-            self.raise_result(self.get_state(value, warning, critical))
-            self.add_perfdata(
-                metric, value, warning=warning, critical=critical, **perfdata_args.get(metric, {})
-            )
-
-    @check_mode("vm", needs_node=False, needs_guest=True, metrics=("cpu", "memory", "disk"))
+    @check_mode(
+        "vm",
+        needs_node=False,
+        needs_guest=True,
+        metrics=(Metric("cpu"), Metric("memory"), Metric("disk")),
+    )
     def check_vm(self) -> None:
         """Check status and resource usage of virtual machine by vmid or name."""
         self._check_guest()
@@ -487,7 +463,7 @@ class CheckPVE:
         guests = [guest for guest in self._get_guests() if self._is_guest_selected(guest)]
         if not guests:
             self.check_message = f"VM or LXC '{self.options.name or self.options.vmid}' not found"
-            self.check_result = CheckState.WARNING
+            self.raise_result(CheckState.WARNING)
             return
 
         vm = guests[0]
@@ -496,43 +472,36 @@ class CheckPVE:
         name = vm.get("name", self.options.name or self.options.vmid)
         guest = f"{'LXC' if vm['type'] == 'lxc' else 'VM'} '{name}' is {status}"
 
-        status_result = CheckState.OK
         if status not in expected_states:
             self.check_message = f"{guest} (expected: {' or '.join(expected_states)})"
             if not self.options.ignore_vm_status:
-                status_result = CheckState.CRITICAL
+                self.raise_result(CheckState.CRITICAL)
         elif self.options.node and self.options.node != vm["node"]:
             self.check_message = (
                 f"{guest}, but located on node '{vm['node']}' instead of '{self.options.node}'"
             )
-            status_result = CheckState.WARNING
+            self.raise_result(CheckState.WARNING)
         else:
             self.check_message = f"{guest} on node '{vm['node']}'"
 
-        self.check_result = status_result
         if status == "running" and not only_status:
             self._check_guest_usage(vm)
-            # Thresholds must not hide a wrong status or node
-            self.raise_result(status_result)
 
     def _check_guest_usage(self, vm: Dict) -> None:
-        values = {"cpu": round(vm["cpu"] * 100, 2)}
-        self.add_perfdata("cpu", values["cpu"])
-
+        self._check_metric("cpu", round(vm["cpu"] * 100, 2))
         for metric, used, total in (
             ("memory", vm["mem"], vm["maxmem"]),
             ("disk", vm["disk"], vm["maxdisk"]),
         ):
             if self.options.values_mb:
-                values[metric] = self.scale_value(used)
-                self.add_perfdata(
-                    metric, values[metric], unit=self.options.unit, max=self.scale_value(total)
+                self._check_metric(
+                    metric,
+                    self.scale_value(used),
+                    unit=self.options.unit,
+                    max_value=self.scale_value(total),
                 )
             else:
-                values[metric] = self.get_value(used, total)
-                self.add_perfdata(metric, values[metric])
-
-        self.check_thresholds(values)
+                self._check_metric(metric, self.get_value(used, total))
 
     def _get_guests(self) -> List[Dict]:
         """Get all virtual machines and containers of the cluster."""
@@ -548,7 +517,7 @@ class CheckPVE:
         resources = self.api.get("cluster/resources", params={"type": "node"})
         return {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
 
-    @check_mode("disk-health", products=(PVE, PBS), lower_limits=True, metrics=("wearout_<disk>",))
+    @check_mode("disk-health", products=(PVE, PBS), metrics=(Metric("wearout_<disk>", lower=True),))
     def check_disks(self) -> None:
         """Check disk health on specific Proxmox VE node.
 
@@ -576,22 +545,13 @@ class CheckPVE:
                 unknown.append(description)
 
             elif health not in ("PASSED", "OK"):
-                self.check_result = CheckState.CRITICAL
+                self.raise_result(CheckState.CRITICAL)
                 failed.append(description)
 
             if disk.get("wearout") not in (None, "N/A"):
-                metric = f"wearout_{name}"
-                self.add_perfdata(metric, disk["wearout"], lower=True)
-
-                state = self.get_state(
-                    float(disk["wearout"]),
-                    self.threshold_warning(metric),
-                    self.threshold_critical(metric),
-                    lower=True,
-                )
+                state = self._check_metric(f"wearout_{name}", disk["wearout"])
                 if state != CheckState.OK:
                     worn.append(f"{description}: {disk['wearout']} %")
-                    self.raise_result(state)
 
         for problem, affected in (
             ("failed the health test", failed),
@@ -638,16 +598,14 @@ class CheckPVE:
                     )
                 )
             self.check_message = message
-            self.check_result = CheckState.WARNING
+            self.raise_result(CheckState.WARNING)
         elif not data:
             self.check_message = f"No replication jobs found on {self.options.node}"
-            self.check_result = CheckState.OK
             if not self._has_privilege("/vms", "VM.Audit"):
                 self.check_message += " (requires the 'VM.Audit' permission)"
-                self.check_result = CheckState.UNKNOWN
+                self.raise_result(CheckState.UNKNOWN)
         else:
             self.check_message = f"No failed replication jobs on {self.options.node}"
-            self.check_result = CheckState.OK
 
         if len(performance_data) > 0:
             for metric in performance_data:
@@ -667,7 +625,7 @@ class CheckPVE:
                 failed[service["name"]] = service["desc"]
 
         if failed:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             message = f"{len(failed)} services are not running:\n\n"
             for name, description in failed.items():
                 message += f"- {description} ({name}) is not running\n"
@@ -703,7 +661,7 @@ class CheckPVE:
 
         return service.get("unit-state") in ("enabled", "enabled-runtime")
 
-    @check_mode("subscription", products=(PVE, PBS), lower_limits=True)
+    @check_mode("subscription", products=(PVE, PBS), metrics=(Metric("days_left", lower=True),))
     def check_subscription(self) -> None:
         """Check subscription status on Proxmox VE node."""
         data = self.api.get(f"nodes/{self.options.node}/subscription")
@@ -719,20 +677,20 @@ class CheckPVE:
         }
         if status != "active":
             unexpected = f"{self.product.short} API returned unexpected status '{data['status']}'"
-            self.check_result, self.check_message = inactive.get(
-                status, (CheckState.UNKNOWN, unexpected)
-            )
+            state, self.check_message = inactive.get(status, (CheckState.UNKNOWN, unexpected))
+            self.raise_result(state)
             return
 
         product, due_date = data["productname"], data["nextduedate"]
         days_left = (datetime.strptime(due_date, "%Y-%m-%d") - datetime.today()).days
-        self.check_thresholds({None: days_left}, lower=True)
-        if self.check_result == CheckState.OK:
+        state = self.get_thresholds("days_left").get_state(days_left)
+        self.raise_result(state)
+        if state == CheckState.OK:
             self.check_message = f"{product} is valid until {due_date}"
         else:
             self.check_message = f"{product} will expire in {days_left} days ({due_date})"
 
-    @check_mode("updates", products=(PVE, PBS), metrics=("updates",))
+    @check_mode("updates", products=(PVE, PBS), metrics=(Metric("updates"),))
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
@@ -740,7 +698,6 @@ class CheckPVE:
         count = len(updates)
 
         if count:
-            self.check_result = CheckState.WARNING
             msg = "{} pending update"
             if count > 1:
                 msg += "s"
@@ -749,7 +706,9 @@ class CheckPVE:
             self.check_message = "System up to date"
 
         if self.options.threshold_warning or self.options.threshold_critical:
-            self.check_thresholds({"updates": count})
+            self.raise_result(self.get_thresholds("updates").get_state(count))
+        elif count:
+            self.raise_result(CheckState.WARNING)
 
     @check_mode("cluster", needs_node=False)
     def check_cluster_status(self) -> None:
@@ -774,17 +733,16 @@ class CheckPVE:
 
             if node_count > nodes_online_count:
                 diff = node_count - nodes_online_count
-                self.check_result = CheckState.WARNING
+                self.raise_result(CheckState.WARNING)
                 self.check_message = f"Cluster '{cluster}' is healthy, but {diff} node(s) offline"
             else:
                 # Healthy cluster
-                self.check_result = CheckState.OK
                 self.check_message = f"Cluster '{cluster}' is healthy"
 
             self.add_perfdata("nodes_total", node_count, unit="")
             self.add_perfdata("nodes_online", nodes_online_count, unit="")
         else:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = "Cluster is unhealthy - no quorum"
 
     @check_mode("qdevice", needs_node=False)
@@ -793,17 +751,16 @@ class CheckPVE:
         data = self.api.get("cluster/config/qdevice")
 
         if not data:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = "QDevice is not set up or its service is not running"
             return
 
         state = data.get("State", "unknown")
         host = data.get("QNetd host", "unknown")
         if state == "Connected":
-            self.check_result = CheckState.OK
             self.check_message = f"QDevice is connected to {host}"
         else:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = f"QDevice is not connected to {host} (state: {state})"
 
     def _get_zfs_pools(self) -> List[Dict]:
@@ -811,30 +768,21 @@ class CheckPVE:
         pools = self.api.get(f"nodes/{self.options.node}/disks/zfs")
         return [pool for pool in pools if self.options.name in (None, pool["name"])]
 
-    @check_mode("zfs-fragmentation", products=(PVE, PBS), metrics=("fragmentation_<pool>",))
+    @check_mode("zfs-fragmentation", products=(PVE, PBS), metrics=(Metric("fragmentation_<pool>"),))
     def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
         name = self.options.name
         above = []
         pools = self._get_zfs_pools()
         if name is not None and not pools:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"Could not fetch fragmentation of ZFS pool '{name}'"
             return
 
         for pool in pools:
             metric = f"fragmentation_{pool['name']}"
-            warning = self.threshold_warning(metric)
-            critical = self.threshold_critical(metric)
-            self.add_perfdata(
-                metric if name is None else "fragmentation",
-                pool["frag"],
-                warning=warning,
-                critical=critical,
-            )
-
-            state = self.get_state(pool["frag"], warning, critical)
-            self.raise_result(state)
+            label = metric if name is None else "fragmentation"
+            state = self._check_metric(metric, pool["frag"], label=label)
             if state != CheckState.OK:
                 above.append((state, pool))
 
@@ -858,13 +806,13 @@ class CheckPVE:
         name = self.options.name
         pools = self._get_zfs_pools()
         if name is not None and not pools:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"Could not fetch health of ZFS pool '{name}'"
             return
 
         unhealthy = [pool for pool in pools if pool["health"].lower() != "online"]
         if unhealthy:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = f"{len(unhealthy)} ZFS pools are not healthy:\n\n"
             self.check_message += "\n".join(
                 f"- {pool['name']} ({pool['health']}) is not healthy" for pool in unhealthy
@@ -901,19 +849,20 @@ class CheckPVE:
         ceph_health = data.get("health", {})
 
         if "status" not in ceph_health:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = (
                 "Could not fetch Ceph status from API. "
                 "Check the output of 'pvesh get cluster/ceph' on your node"
             )
             return
 
-        self.check_result, state = {
+        state, text = {
             "HEALTH_OK": (CheckState.OK, "healthy"),
             "HEALTH_WARN": (CheckState.WARNING, "in warning state"),
             "HEALTH_ERR": (CheckState.CRITICAL, "in critical state"),
         }.get(ceph_health["status"], (CheckState.UNKNOWN, "in unknown state"))
-        self.check_message = f"Ceph Cluster is {state}"
+        self.raise_result(state)
+        self.check_message = f"Ceph Cluster is {text}"
 
         for check in ceph_health.get("checks", {}).values():
             message = check.get("summary", {}).get("message")
@@ -946,7 +895,7 @@ class CheckPVE:
         data = self.api.get(f"nodes/{self.options.node}/network")
 
         if not data:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = "Could not fetch network interface data from API"
             return
 
@@ -992,7 +941,7 @@ class CheckPVE:
                     down.append(iface_name)
 
         if not found:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = (
                 f"Network interface '{name}' not found on node '{self.options.node}'"
                 f"{self._get_bridge_hint(data)}"
@@ -1000,12 +949,11 @@ class CheckPVE:
             return
 
         if degraded or down:
-            self.check_result = CheckState.CRITICAL if down else CheckState.WARNING
+            self.raise_result(CheckState.CRITICAL if down else CheckState.WARNING)
             self.check_message = "\n".join(
                 degraded + [f"Interface '{iface}' is down" for iface in down]
             )
         else:
-            self.check_result = CheckState.OK
             if name:
                 self.check_message = f"Network interface '{name}' is healthy"
             else:
@@ -1037,11 +985,16 @@ class CheckPVE:
     @check_mode(
         "task-queue",
         needs_node=False,
-        metrics=("running", "running_tasks", "failed_tasks", "delta"),
+        metrics=(
+            Metric("running", fallback="running_tasks"),
+            Metric("running_tasks"),
+            Metric("failed_tasks"),
+            Metric("delta", named_only=True),
+        ),
     )
     def check_task_queue(self) -> None:
         """Check cluster task queue for running and failed tasks."""
-        delta = self.threshold_critical("delta", use_default=False)
+        delta = self.get_thresholds("delta").critical
         unreadable = []
         if delta is not None:
             tasks, unreadable = self._get_task_history(delta, source="all")
@@ -1086,52 +1039,48 @@ class CheckPVE:
 
         # Add time window info if specified
         if delta is not None:
-            self.check_message += f" within the last {delta.value}s"
+            self.check_message += f" within the last {delta}s"
 
         # "running" is the short form of "running_tasks"
-        running_warning = self.threshold_warning("running", use_default=False)
-        running_critical = self.threshold_critical("running", use_default=False)
-        if running_warning is None:
-            running_warning = self.threshold_warning("running_tasks")
-        if running_critical is None:
-            running_critical = self.threshold_critical("running_tasks")
+        running = self.get_thresholds("running")
+        failed = self.get_thresholds("failed_tasks")
+        if failed.warning is None and failed.critical is None:
+            failed = failed._replace(warning=0)
 
-        failed_warning = self.threshold_warning("failed_tasks")
-        failed_critical = self.threshold_critical("failed_tasks")
-        if failed_warning is None and failed_critical is None:
-            failed_warning = CheckThreshold(0)
-
-        self.check_result = CheckState.OK
-        for name, count, warning, critical in (
-            ("running_tasks", running_count, running_warning, running_critical),
-            ("failed_tasks", failed_count, failed_warning, failed_critical),
+        for name, count, thresholds in (
+            ("running_tasks", running_count, running),
+            ("failed_tasks", failed_count, failed),
         ):
-            self.raise_result(self.get_state(count, warning, critical))
-            self.add_perfdata(name, count, unit="", warning=warning, critical=critical)
+            self.raise_result(thresholds.get_state(count))
+            self.add_perfdata(name, count, unit="", thresholds=thresholds)
 
         self._report_unreadable_tasks(unreadable)
 
-    @check_mode("certificate", needs_node=False, lower_limits=True)
+    @check_mode("certificate", needs_node=False, metrics=(Metric("days_left", lower=True),))
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
         nodes = list(self._get_nodes())
         if not nodes:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = "Could not fetch cluster resources from API"
             return
 
         if self.options.node is not None:
             if self.options.node not in nodes:
-                self.check_result = CheckState.UNKNOWN
+                self.raise_result(CheckState.UNKNOWN)
                 self.check_message = f"Node '{self.options.node}' not found"
                 return
             nodes = [self.options.node]
 
-        warning = self.threshold_warning(None) or CheckThreshold(30)
-        critical = self.threshold_critical(None) or CheckThreshold(7)
+        thresholds = self.get_thresholds("days_left")
+        if thresholds.warning is None:
+            thresholds = thresholds._replace(warning=30)
+        if thresholds.critical is None:
+            thresholds = thresholds._replace(critical=7)
 
-        self.check_result = CheckState.OK
-        days_left = {}
+        expired = []
+        expiring = []
+        days_left = []
         unreadable = []
         for index, node in enumerate(nodes):
             try:
@@ -1148,30 +1097,27 @@ class CheckPVE:
 
             expiry = datetime.fromtimestamp(cert["notafter"], tz=timezone.utc)
             days = (expiry - datetime.now(timezone.utc)).days
-            days_left[f"{node}/{cert['filename']}"] = days
-            self.raise_result(
-                CheckState.CRITICAL
-                if days < 0
-                else self.get_state(days, warning, critical, lower=True)
-            )
+            days_left.append(days)
+            name = f"{node}/{cert['filename']}"
+            state = thresholds.get_state(days)
+            if days < 0:
+                state = CheckState.CRITICAL
+                expired.append(name)
+            elif state != CheckState.OK:
+                expiring.append((days, name))
+            self.raise_result(state)
 
-        expired = [cert for cert, days in days_left.items() if days < 0]
-        expiring = sorted(
-            (days, cert)
-            for cert, days in days_left.items()
-            if days >= 0 and self.get_state(days, warning, critical, lower=True) != CheckState.OK
-        )
         messages = []
         if expired:
             messages.append(f"{len(expired)} certificate(s) expired: {', '.join(expired)}")
         if expiring:
-            details = ", ".join(f"{cert} expires in {days} days" for days, cert in expiring)
+            details = ", ".join(f"{cert} expires in {days} days" for days, cert in sorted(expiring))
             messages.append(f"{len(expiring)} certificate(s) expiring soon: {details}")
 
         if messages:
             self.check_message = "\n".join(messages)
         elif unreadable:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
         elif self.options.node:
             self.check_message = f"Certificate on node '{self.options.node}' is valid"
         else:
@@ -1182,14 +1128,7 @@ class CheckPVE:
             self.check_message = "\n".join(filter(None, [self.check_message, message]))
 
         if days_left:
-            self.add_perfdata(
-                "days_left",
-                min(days_left.values()),
-                unit="",
-                warning=warning,
-                critical=critical,
-                lower=True,
-            )
+            self.add_perfdata("days_left", min(days_left), unit="", thresholds=thresholds)
 
     def _get_node_certificate(self, node: str) -> Optional[Dict]:
         """Get the certificate used by the API of a node."""
@@ -1198,7 +1137,7 @@ class CheckPVE:
         # A custom certificate is used instead of the default one
         return by_name.get("pveproxy-ssl.pem") or by_name.get("pve-ssl.pem")
 
-    @check_mode("storage", needs_name=True, metrics=("usage", "used"))
+    @check_mode("storage", needs_name=True, metrics=USAGE_METRICS)
     def check_storage(self) -> None:
         """Check if storage exists and return usage."""
         name = self.options.name
@@ -1206,12 +1145,12 @@ class CheckPVE:
 
         storage = next((s for s in data if s["storage"] == name), None)
         if storage is None:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = f"Storage '{name}' doesn't exist on node '{self.options.node}'"
             return
 
         if not storage.get("active", 1):
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = f"Storage '{name}' is inactive on node '{self.options.node}'"
             return
 
@@ -1354,8 +1293,12 @@ class CheckPVE:
     @check_mode(
         "datastore",
         products=(PBS,),
-        lower_metrics=("days_left",),
-        metrics=("usage", "usage_<datastore>", "days_left", "days_left_<datastore>"),
+        metrics=(
+            Metric("usage"),
+            Metric("usage_<datastore>", fallback="usage"),
+            Metric("days_left", lower=True, named_only=True),
+            Metric("days_left_<datastore>", lower=True, fallback="days_left", named_only=True),
+        ),
     )
     def check_datastore(self) -> None:
         """Check availability and usage of datastores."""
@@ -1369,7 +1312,7 @@ class CheckPVE:
             if self._is_store_selected(store["store"])
         ]
         if not stores:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"Datastore '{name}' not found" if name else "No datastores found"
             self.check_message += ". Check if the API user has the 'Datastore.Audit' privilege"
             return
@@ -1421,12 +1364,7 @@ class CheckPVE:
         if store.get("backend-type") == "s3":
             # Usage and estimate only refer to the local cache
             details.append(f"local cache {usage} % used")
-            self.add_perfdata(
-                "cache_usage" if self.options.name else f"cache_usage_{name}",
-                usage,
-                warning=None,
-                critical=None,
-            )
+            self.add_perfdata("cache_usage" if self.options.name else f"cache_usage_{name}", usage)
             return state, ", ".join(details)
 
         details.append(f"{usage} % used")
@@ -1439,21 +1377,14 @@ class CheckPVE:
             details.append(f"estimated to be full in {values['days_left']} days")
 
         for metric, value in values.items():
-            lower = metric == "days_left"
-            warning, critical = (
-                get(f"{metric}_{name}", use_default=False) or get(metric, use_default=not lower)
-                for get in (self.threshold_warning, self.threshold_critical)
-            )
-            metric_state = self.get_state(value, warning, None if maintenance else critical, lower)
-            state = max(state, metric_state, key=CheckState.get_severity)
-
+            thresholds = self.get_thresholds(f"{metric}_{name}")
+            relevant = thresholds._replace(critical=None) if maintenance else thresholds
+            state = max(state, relevant.get_state(value), key=CheckState.get_severity)
             self.add_perfdata(
                 metric if self.options.name else f"{metric}_{name}",
                 value,
-                unit="" if lower else "%",
-                lower=lower,
-                warning=warning,
-                critical=critical,
+                unit="%" if metric == "usage" else "",
+                thresholds=thresholds,
             )
 
         return state, ", ".join(details)
@@ -1500,7 +1431,7 @@ class CheckPVE:
                     )
 
         if not count and not unreadable:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = (
                 "No jobs found. Check if the API user has the 'Datastore.Audit' privilege"
             )
@@ -1514,16 +1445,16 @@ class CheckPVE:
         if unreadable:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not read: {', '.join(unreadable)}"
-        self.add_perfdata("failed_jobs", len(failed), unit="", max=count)
+        self.add_perfdata("failed_jobs", len(failed), unit="", max_value=count)
 
-    @check_mode("backup", products=(PBS,), metrics=("delta",))
+    @check_mode("backup", products=(PBS,), metrics=(Metric("delta"),))
     def check_pbs_backup(self) -> None:
         """Check for failed backup tasks."""
-        delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
+        delta = self._get_backup_time_frame()
         tasks = self.api.get(
             f"nodes/{self.options.node}/tasks",
             params={
-                "since": int(datetime.now().timestamp() - delta.value),
+                "since": int(datetime.now().timestamp() - delta),
                 "typefilter": "backup",
                 "limit": 0,
             },
@@ -1548,13 +1479,13 @@ class CheckPVE:
 
         self.check_message = (
             f"{success} backup tasks successful, {len(failed)} backup tasks failed "
-            f"within the last {delta.value}s"
+            f"within the last {delta}s"
         )
         if failed:
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message += "\n" + "\n".join(failed)
 
-    @check_mode("backup-age", products=(PBS,), metrics=("age",))
+    @check_mode("backup-age", products=(PBS,), metrics=(Metric("age"),))
     def check_backup_age(self) -> None:
         """Check age of the last backup of each guest or host."""
         now = datetime.now().timestamp()
@@ -1597,12 +1528,11 @@ class CheckPVE:
                         if group["last-backup"]:
                             ages[prefix + name] = max(0, int(now - group["last-backup"]))
 
-        warning = self.threshold_warning("age")
-        critical = self.threshold_critical("age")
+        thresholds = self.get_thresholds("age")
         finished = {name: age for name, age in ages.items() if name not in unfinished}
         outdated = []
         for name, age in sorted(ages.items(), key=lambda item: item[1], reverse=True):
-            state = self.get_state(age, warning, critical)
+            state = thresholds.get_state(age)
             if state == CheckState.OK:
                 break
             if name in unfinished:
@@ -1628,7 +1558,7 @@ class CheckPVE:
         elif unreadable:
             self.check_message = "No backups could be checked"
         else:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = (
                 "No backups found. Check if the API user has the 'Datastore.Audit' privilege"
             )
@@ -1641,9 +1571,7 @@ class CheckPVE:
             self.check_message += f"\nCould not read: {', '.join(unreadable)}"
 
         if ages:
-            self.add_perfdata(
-                "oldest_backup", max(ages.values()), unit="s", warning=warning, critical=critical
-            )
+            self.add_perfdata("oldest_backup", max(ages.values()), unit="s", thresholds=thresholds)
 
     @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
@@ -1652,21 +1580,20 @@ class CheckPVE:
 
         # Handle empty or malformed responses gracefully
         if not data or "version" not in data or not data.get("version"):
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"Unable to determine {self.product.short} version"
             return
 
         if self.options.min_version and version.parse(self.options.min_version) > version.parse(
             data["version"]
         ):
-            self.check_result = CheckState.CRITICAL
+            self.raise_result(CheckState.CRITICAL)
             self.check_message = (
                 f"Current {self.product.short} version '{data['version']}' "
                 f"({data['repoid']}) is lower than the min. "
                 f"required version '{self.options.min_version}'"
             )
         else:
-            self.check_result = CheckState.OK
             self.check_message = (
                 f"Your {self.product.short} instance version '{data['version']}' "
                 f"({data['repoid']}) is up to date"
@@ -1703,7 +1630,7 @@ class CheckPVE:
 
         return members
 
-    def _get_task_history(self, delta: CheckThreshold, **params: str) -> Tuple[List, List]:
+    def _get_task_history(self, delta: float, **params: str) -> Tuple[List, List]:
         """Get tasks started within the given time and the nodes which could not be read.
 
         cluster/tasks only contains the last 25 tasks of each node.
@@ -1713,7 +1640,7 @@ class CheckPVE:
         if not nodes:
             raise RequestError("No nodes found in cluster")
 
-        since = int(datetime.now(timezone.utc).timestamp() - delta.value)
+        since = int(datetime.now(timezone.utc).timestamp() - delta)
         tasks = []
         unreadable = []
         for index, node in enumerate(nodes):
@@ -1735,16 +1662,20 @@ class CheckPVE:
 
         return tasks, unreadable
 
+    def _get_backup_time_frame(self) -> float:
+        delta = self.get_thresholds("delta").critical
+        return 86400.0 if delta is None else delta
+
     def _report_unreadable_tasks(self, nodes: List[str]) -> None:
         if nodes:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
 
-    @check_mode("backup", needs_node=False, metrics=("delta",))
+    @check_mode("backup", needs_node=False, metrics=(Metric("delta"),))
     @requires_privilege("/pool", "Pool.Audit", purpose="with --ignore-pools")
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
-        delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
+        delta = self._get_backup_time_frame()
         tasks, unreadable = self._get_task_history(delta, typefilter="vzdump")
 
         # absent status = job still running
@@ -1754,10 +1685,8 @@ class CheckPVE:
         self.check_message = f"{success} backup tasks successful, {failed} backup tasks failed"
 
         if failed > 0:
-            self.check_result = CheckState.CRITICAL
-        else:
-            self.check_result = CheckState.OK
-        self.check_message += f" within the last {delta.value}s"
+            self.raise_result(CheckState.CRITICAL)
+        self.check_message += f" within the last {delta}s"
         self._report_unreadable_tasks(unreadable)
 
         if not self.options.ignore_no_backup:
@@ -1791,7 +1720,9 @@ class CheckPVE:
                         + ", ".join(map(str, remaining_not_backed_up))
                     )
 
-    @check_mode("snapshot-age", needs_node=False, metrics=("snapshot_age_<guest>_<snapshot>",))
+    @check_mode(
+        "snapshot-age", needs_node=False, metrics=(Metric("snapshot_age_<guest>_<snapshot>"),)
+    )
     def check_snapshot_age(self) -> None:
         """Check age of snapshots."""
         idx = self.options.name or self.options.vmid
@@ -1799,7 +1730,7 @@ class CheckPVE:
 
         # The API omits guests without permission
         if not guests and not self._has_privilege("/vms", "VM.Audit"):
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = "No VM or LXC found. The 'VM.Audit' permission is missing"
             return
 
@@ -1844,9 +1775,7 @@ class CheckPVE:
                 snapshots_exist = True
                 metric = f"snapshot_age_{vm_name}_{name}"
                 age = int(datetime.now(timezone.utc).timestamp()) - snapshot["snaptime"]
-                state = self.get_state(
-                    age, self.threshold_warning(metric), self.threshold_critical(metric)
-                )
+                state = self.get_thresholds(metric).get_state(age)
                 self.raise_result(state)
                 if state != CheckState.OK:
                     taken = datetime.fromtimestamp(snapshot["snaptime"])
@@ -1855,7 +1784,7 @@ class CheckPVE:
                     )
 
         if idx and not found:
-            self.check_result = CheckState.UNKNOWN
+            self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"VM or LXC '{idx}' not found"
             return
 
@@ -1876,50 +1805,45 @@ class CheckPVE:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message += f"\nCould not read snapshots of: {', '.join(unreadable)}"
 
-    @check_mode("memory", products=(PVE, PBS), metrics=("usage", "used"))
+    @check_mode("memory", products=(PVE, PBS), metrics=USAGE_METRICS)
     def check_memory(self) -> None:
         """Check memory usage of Proxmox VE node."""
         self._check_node_status("memory", "Memory usage is")
 
-    @check_mode("swap", products=(PVE, PBS), metrics=("usage", "used"))
+    @check_mode("swap", products=(PVE, PBS), metrics=USAGE_METRICS)
     def check_swap(self) -> None:
         """Check swap usage of Proxmox VE node."""
         self._check_node_status("swap", "Swap usage is")
 
-    @check_mode("cpu", products=(PVE, PBS), metrics=("usage",))
+    @check_mode("cpu", products=(PVE, PBS), metrics=(Metric("usage"),))
     def check_cpu(self) -> None:
         """Check cpu usage of Proxmox VE node."""
         self._check_node_status("cpu", "CPU usage is")
 
-    @check_mode("io-wait", "io_wait", products=(PVE, PBS), metrics=("wait",))
+    @check_mode("io-wait", "io_wait", products=(PVE, PBS), metrics=(Metric("wait"),))
     def check_io_wait(self) -> None:
         """Check io wait of Proxmox VE node."""
         self._check_node_status("wait", "IO wait is", metric="wait")
 
-    def check_thresholds(self, values: Dict[Optional[str], float], lower: bool = False) -> None:
-        """Set the result by comparing the values with the thresholds of their metrics."""
-        self.check_result = CheckState.OK
-        for metric, value in values.items():
-            self.raise_result(
-                self.get_state(
-                    value, self.threshold_warning(metric), self.threshold_critical(metric), lower
-                )
-            )
+    def get_thresholds(self, name: str) -> Thresholds:
+        """Get the thresholds of the current mode for a metric."""
+        mode = CHECK_MODES[self.product][self.options.mode]
+        return mode.get_thresholds(self.options, name)
 
-    @staticmethod
-    def get_state(
+    def _check_metric(
+        self,
+        name: str,
         value: float,
-        warning: Optional[CheckThreshold],
-        critical: Optional[CheckThreshold],
-        lower: bool = False,
+        unit: str = "%",
+        max_value: Union[float, str] = "",
+        label: Optional[str] = None,
     ) -> CheckState:
-        """Compare value with thresholds. Use lower=True if they are lower limits."""
-        if critical is not None and critical.check(value, lower):
-            return CheckState.CRITICAL
-        if warning is not None and warning.check(value, lower):
-            return CheckState.WARNING
-
-        return CheckState.OK
+        """Compare the value with the thresholds and add it to the performance data."""
+        thresholds = self.get_thresholds(name)
+        self.add_perfdata(label or name, value, unit, thresholds, max_value)
+        state = thresholds.get_state(float(value))
+        self.raise_result(state)
+        return state
 
     def raise_result(self, state: CheckState) -> None:
         """Set the result, unless it already is a more severe one."""
@@ -1927,24 +1851,7 @@ class CheckPVE:
 
     def scale_value(self, value: Union[int, float]) -> float:
         """Scale value according to unit."""
-        if self.options.unit in UNIT_SCALE:
-            return value / UNIT_SCALE[self.options.unit]
-
-        raise ValueError("wrong unit")
-
-    def threshold_warning(
-        self, name: Optional[str], use_default: bool = True
-    ) -> Optional[CheckThreshold]:
-        """Get warning threshold for metric name (empty if none)."""
-        default = self.options.threshold_warning.get(None) if use_default else None
-        return self.options.threshold_warning.get(name, default)
-
-    def threshold_critical(
-        self, name: Optional[str], use_default: bool = True
-    ) -> Optional[CheckThreshold]:
-        """Get critical threshold for metric name (empty if none)."""
-        default = self.options.threshold_critical.get(None) if use_default else None
-        return self.options.threshold_critical.get(name, default)
+        return value / UNIT_SCALE[self.options.unit]
 
     def get_value(
         self, value: Union[int, float], total: Optional[Union[int, float]] = None
@@ -1959,31 +1866,33 @@ class CheckPVE:
 
         return round(value, 2)
 
-    def add_perfdata(self, name: str, value: Union[int, float], **kwargs: Dict) -> None:
-        """Add metric to perfdata output. Use lower=True if thresholds are lower limits.
+    def add_perfdata(
+        self,
+        name: str,
+        value: float,
+        unit: str = "%",
+        thresholds: Thresholds = NO_THRESHOLDS,
+        max_value: Union[float, str] = "",
+    ) -> None:
+        """Add metric to the performance data."""
+        self.perfdata.append(f"{name}={value}{unit};{thresholds};0;{max_value}")
 
-        Thresholds are looked up by name, unless given as warning and critical.
-        """
-        unit = kwargs.get("unit", "%")
-        suffix = ":" if kwargs.get("lower", False) else ""
 
-        perfdata = f"{name}={value}{unit}"
+def threshold_type(arg: str) -> Dict[Optional[str], float]:
+    """Get the limits by metric name, which is None for a value without a name."""
+    try:
+        return {None: float(arg)}
+    except ValueError:
+        pass
 
-        threshold_warning = kwargs.get("warning", self.threshold_warning(name))
-        threshold_critical = kwargs.get("critical", self.threshold_critical(name))
+    thresholds = {}
+    for t in arg.split(","):
+        m = re.fullmatch(r"([\w.-]+):([0-9.]+)", t.strip())
+        if not m:
+            raise argparse.ArgumentTypeError(f"Invalid threshold format: {t}")
+        thresholds[m.group(1)] = float(m.group(2))
 
-        perfdata += ";"
-        if threshold_warning:
-            perfdata += str(threshold_warning.value) + suffix
-
-        perfdata += ";"
-        if threshold_critical:
-            perfdata += str(threshold_critical.value) + suffix
-
-        perfdata += ";" + str(kwargs.get("min", 0))
-        perfdata += ";" + str(kwargs.get("max", ""))
-
-        self.perfdata.append(perfdata)
+    return thresholds
 
 
 def vm_status_type(value: str) -> List[str]:
@@ -2087,24 +1996,21 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
     if mode.needs_name and not options.name:
         p.error(f"--mode {options.mode} requires storage name (--name)")
 
-    for name in {**options.threshold_warning, **options.threshold_critical}:
-        if name is not None and not mode.is_known_metric(name):
-            p.error(
-                f"--mode {options.mode} has no threshold '{name}' "
-                f"(available: {', '.join(mode.metrics) or 'none'})"
-            )
+    named = {**options.threshold_warning, **options.threshold_critical}
+    named.pop(None, None)
+    for name in named:
+        if not mode.get_metric(name):
+            available = ", ".join(metric.name for metric in mode.metrics) or "none"
+            p.error(f"--mode {options.mode} has no threshold '{name}' (available: {available})")
     if "delta" in options.threshold_warning:
         p.error("The time frame (delta) can only be set with --critical")
 
-    for lower, comparator, expected in (
-        (False, lambda w, c: w <= c, "greater"),
-        (True, lambda w, c: w >= c, "lower"),
-    ):
-        warning, critical = (
-            {k: v for k, v in thresholds.items() if mode.is_lower_limit(k) == lower}
-            for thresholds in (options.threshold_warning, options.threshold_critical)
-        )
-        if not compare_thresholds(warning, critical, comparator):
+    for name in (*named, *(metric.name for metric in mode.metrics)):
+        warning, critical, lower = mode.get_thresholds(options, name)
+        if warning is None or critical is None:
+            continue
+        if warning < critical if lower else warning > critical:
+            expected = "lower" if lower else "greater"
             p.error(f"Critical value must be {expected} than warning value")
 
 
@@ -2270,7 +2176,7 @@ def parse_args(
         "-w",
         "--warning",
         dest="threshold_warning",
-        type=CheckThreshold.threshold_type,
+        type=threshold_type,
         default={},
         help="Warning threshold for check value. " "Multiple thresholds with name:value,name:value",
     )
@@ -2278,7 +2184,7 @@ def parse_args(
         "-c",
         "--critical",
         dest="threshold_critical",
-        type=CheckThreshold.threshold_type,
+        type=threshold_type,
         default={},
         help=(
             "Critical threshold for check value. " "Multiple thresholds with name:value,name:value"

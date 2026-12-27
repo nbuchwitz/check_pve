@@ -150,6 +150,20 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="percent threshold is not applied to used MiB",
         ),
         pytest.param(
+            "-m memory -n n1 -w used:3000 -c 90",
+            HALF_USED_MEMORY,
+            1,
+            "Memory usage is 50.0 %|usage=50.0%;;90.0;0; used=4096.0MiB;3000.0;;0;8192.0",
+            id="thresholds with different units",
+        ),
+        pytest.param(
+            "-m memory -n n1 -M -w 3000 -c used:2000",
+            HALF_USED_MEMORY,
+            3,
+            "Critical value must be greater",
+            id="wrong order of thresholds with the same unit",
+        ),
+        pytest.param(
             "-m memory -n n1 -c usgae:10",
             HALF_USED_MEMORY,
             3,
@@ -176,6 +190,30 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             3,
             "delta) can only be set with --critical",
             id="time frame as warning threshold",
+        ),
+        pytest.param(
+            "-m task-queue -w running:10 -c running_tasks:5",
+            {},
+            3,
+            "Critical value must be greater",
+            id="inverted thresholds of short form",
+        ),
+        pytest.param(
+            "--product pbs -m datastore -w usage_ds1:90 -c usage:80",
+            {},
+            3,
+            "Critical value must be greater",
+            id="inverted thresholds of one datastore",
+        ),
+        pytest.param(
+            "-m backup -c delta:0 --ignore-no-backup",
+            {
+                "cluster/resources": [{"type": "node", "node": "n1", "status": "online"}],
+                "nodes/n1/tasks": [],
+            },
+            0,
+            "within the last 0.0s",
+            id="backup time frame of zero",
         ),
         pytest.param(
             "-m replication -n n1 -c duration_100-0:10",
@@ -262,6 +300,18 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             2,
             "expired: n1/pve-ssl.pem\nCould not fetch certificate of node(s): n2",
             id="expired certificate and timeout",
+        ),
+        pytest.param(
+            "-m certificate -w days_left:60 -c days_left:14",
+            {
+                "cluster/resources": [{"type": "node", "node": "n1"}],
+                "nodes/n1/certificates/info": [
+                    {"filename": "pve-ssl.pem", "notafter": NOW + 40.5 * 86400}
+                ],
+            },
+            1,
+            "expires in 40 days|days_left=40;60.0:;14.0:;0;",
+            id="certificate with threshold name",
         ),
         pytest.param(
             "-m backup --ignore-no-backup",

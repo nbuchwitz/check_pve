@@ -4,7 +4,7 @@ import shlex
 
 import pytest
 
-from check_pve import CheckPVE, CheckState, CheckThreshold, ProxmoxAPI, parse_args
+from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
 def test_arguments(pve_instance: CheckPVE) -> None:
@@ -92,6 +92,7 @@ def test_check_task_queue(
     """Test check_task_queue with various scenarios."""
     mock_request.return_value = mock_response
 
+    pve_instance.options.mode = "task-queue"
     pve_instance.options.node = node_filter
     pve_instance.options.threshold_warning = {}
     pve_instance.options.threshold_critical = {}
@@ -119,8 +120,9 @@ def test_check_task_queue_with_thresholds(
     mock_request.return_value = mock_response
 
     # Test warning threshold
+    pve_instance.options.mode = "task-queue"
     pve_instance.options.node = None
-    pve_instance.options.threshold_warning = {"running": CheckThreshold(5)}
+    pve_instance.options.threshold_warning = {"running": 5}
     pve_instance.options.threshold_critical = {}
     pve_instance.check_task_queue()
 
@@ -129,7 +131,7 @@ def test_check_task_queue_with_thresholds(
 
     # Test critical threshold
     pve_instance.options.threshold_warning = {}
-    pve_instance.options.threshold_critical = {"running": CheckThreshold(5)}
+    pve_instance.options.threshold_critical = {"running": 5}
     pve_instance.check_task_queue()
 
     assert pve_instance.check_result == CheckState.CRITICAL
