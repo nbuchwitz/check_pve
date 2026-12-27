@@ -24,6 +24,7 @@ VM = {
     "disk": 0,
     "maxdisk": 10,
 }
+NODES = [{"type": "node", "node": "n1", "status": "online"}]
 HALF_USED_MEMORY = {"nodes/n1/status": {"memory": {"used": 4 * GIB, "total": 8 * GIB}}}
 
 
@@ -140,7 +141,10 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
         ),
         pytest.param(
             "-m backup --ignore-no-backup",
-            {"cluster/tasks": [{"type": "vzdump", "node": "n1", "status": "WARNINGS: 1"}]},
+            {
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [{"type": "vzdump", "status": "WARNINGS: 1", "starttime": NOW}],
+            },
             0,
             "1 backup tasks successful, 0 backup tasks failed",
             id="backup finished with warnings",
@@ -148,7 +152,8 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
         pytest.param(
             "-m backup",
             {
-                "cluster/tasks": [{"type": "vzdump", "node": "n1", "status": "job errors"}],
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [{"type": "vzdump", "status": "job errors", "starttime": NOW}],
                 "cluster/backup-info/not-backed-up": [{"vmid": 100}],
             },
             2,
@@ -261,7 +266,8 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
         pytest.param(
             "-m backup --ignore-pools test",
             {
-                "cluster/tasks": [],
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [],
                 "cluster/backup-info/not-backed-up": [{"vmid": 100}],
                 "pools/test": 403,
             },
@@ -275,6 +281,28 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             3,
             "VM.Audit",
             id="no permission for any guest",
+        ),
+        pytest.param(
+            "-m backup --ignore-no-backup",
+            {
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [
+                    {"type": "vzdump", "status": "job errors", "starttime": NOW - 2 * 86400}
+                ],
+            },
+            0,
+            "0 backup tasks failed within the last 86400.0s",
+            id="failed backup two days ago",
+        ),
+        pytest.param(
+            "-m backup --ignore-no-backup",
+            {
+                "cluster/resources": NODES + [{"type": "node", "node": "n2", "status": "offline"}],
+                "nodes/n1/tasks": [],
+            },
+            3,
+            "Could not fetch tasks of node(s): n2",
+            id="backups of offline node",
         ),
     ],
 )
@@ -291,6 +319,9 @@ def test_exit_code_and_output(
         data = api[url.split("/api2/json/")[1]]
         if isinstance(data, int):
             return MagicMock(ok=False, status_code=data, reason="error")
+        params = kwargs.get("params") or {}
+        if "since" in params:
+            data = [task for task in data if task["starttime"] >= params["since"]]
         return MagicMock(ok=True, json=lambda: {"data": data})
 
     argv = ["check_pve.py", "-e", "pve", "-u", "icinga@pve", "-t", "id=secret", *shlex.split(args)]

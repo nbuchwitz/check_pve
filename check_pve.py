@@ -27,7 +27,7 @@
 
 import re
 import sys
-from typing import Callable, Dict, Optional, Union, List
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 try:
     import argparse
@@ -1216,22 +1216,46 @@ class CheckPVE:
 
         return members
 
+    def _get_task_history(self, delta: CheckThreshold, **params: str) -> Tuple[List, List]:
+        """Get tasks started within the given time and the nodes which could not be read.
+
+        cluster/tasks only contains the last 25 tasks of each node.
+        """
+        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
+        status = {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
+        nodes = [self.options.node] if self.options.node else list(status)
+        if not nodes:
+            self.output(CheckState.UNKNOWN, "No nodes found in cluster")
+
+        since = int(datetime.now(timezone.utc).timestamp() - delta.value)
+        tasks = []
+        unreadable = []
+        for node in nodes:
+            if status.get(node) == "offline":
+                unreadable.append(node)
+                continue
+
+            try:
+                tasks += self.request(
+                    self.get_url(f"nodes/{node}/tasks"),
+                    params={"since": since, "limit": 10000, **params},
+                    raise_error=True,
+                )
+            except RequestError:
+                unreadable.append(node)
+
+        return tasks, unreadable
+
+    def _report_unreadable_tasks(self, nodes: List[str]) -> None:
+        if nodes:
+            if self.check_result == CheckState.OK:
+                self.check_result = CheckState.UNKNOWN
+            self.check_message += f"\nCould not fetch tasks of node(s): {', '.join(nodes)}"
+
     def check_vzdump_backup(self) -> None:
         """Check for failed vzdump backup jobs."""
-        tasks_url = self.get_url("cluster/tasks")
-        tasks = self.request(tasks_url)
-        tasks = [t for t in tasks if t["type"] == "vzdump"]
-
-        # Filter by node id, if one is provided
-        if self.options.node is not None:
-            tasks = [t for t in tasks if t["node"] == self.options.node]
-
-        # Filter by timestamp, if provided
-        delta = self.threshold_critical("delta")
-        if delta is not None:
-            now = datetime.now(timezone.utc).timestamp()
-
-            tasks = [t for t in tasks if not delta.check(now - t["starttime"])]
+        delta = self.threshold_critical("delta") or CheckThreshold(86400.0)
+        tasks, unreadable = self._get_task_history(delta, typefilter="vzdump")
 
         # absent status = job still running
         tasks = [t for t in tasks if "status" in t]
@@ -1243,8 +1267,8 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
         else:
             self.check_result = CheckState.OK
-        if delta is not None:
-            self.check_message += f" within the last {delta.value}s"
+        self.check_message += f" within the last {delta.value}s"
+        self._report_unreadable_tasks(unreadable)
 
         if not self.options.ignore_no_backup:
             nbu_url = self.get_url("cluster/backup-info/not-backed-up")

@@ -359,18 +359,18 @@ WARNING - Fragmentation of ZFS pool 'diskpool' is above thresholds: 50 %|fragmen
 
 **Check VZDump Backups**
 
-Check task history on all nodes:
+Check task history of the last 24 hours on all nodes:
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup
-CRITICAL - 8 backup tasks successful, 3 backup tasks failed
+CRITICAL - 8 backup tasks successful, 3 backup tasks failed within the last 86400.0s
 ```
 
-Check for specific node and time frame:
+Check for specific node and time frame (in seconds):
 
 ```
-./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup -n pve -c 86400
-OK - 2 backup tasks successful, 0 backup tasks failed within the last 86400.0s
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup -n pve -c 604800
+OK - 14 backup tasks successful, 0 backup tasks failed within the last 604800.0s
 ```
 
 Ignore a VM by its ID in the backup check:
