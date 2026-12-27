@@ -137,6 +137,10 @@ class RequestError(Exception):
         super().__init__(self.message)
 
 
+class NoResponseError(RequestError):
+    """Exception for requests without a complete response."""
+
+
 class Product(NamedTuple):
     """Differences between the APIs of the supported products."""
 
@@ -315,14 +319,19 @@ class CheckPVE:
                     timeout=5,
                 )
             elif method == "get":
-                response = requests.get(
-                    url,
-                    verify=not self.options.api_insecure,
-                    cookies=self.__cookies,
-                    headers=self.__headers,
-                    params=kwargs.get("params", None),
-                    timeout=CHECK_API_TIMEOUT,
-                )
+                try:
+                    response = requests.get(
+                        url,
+                        verify=not self.options.api_insecure,
+                        cookies=self.__cookies,
+                        headers=self.__headers,
+                        params=kwargs.get("params", None),
+                        timeout=CHECK_API_TIMEOUT,
+                    )
+                except requests.exceptions.RequestException as e:
+                    if kwargs.get("raise_no_response", False):
+                        raise NoResponseError(str(e), 0) from e
+                    raise
             else:
                 self.output(CheckState.CRITICAL, f"Unsupport request method: {method}")
         except requests.exceptions.ConnectTimeout:
@@ -1715,6 +1724,103 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message += "\n" + "\n".join(failed)
 
+    @check_mode("backup-age", products=(PBS,))
+    def check_backup_age(self) -> None:
+        """Check age of the last backup of each guest or host."""
+        now = datetime.now().timestamp()
+        ages = {}
+        unfinished = []
+        unreadable = []
+        for datastore in self.request(self.get_url("admin/datastore")):
+            store = datastore["store"]
+            if not self._is_store_selected(store):
+                continue
+
+            url = self.get_url(f"admin/datastore/{store}")
+            try:
+                data = self.request(f"{url}/namespace", raise_error=True, raise_no_response=True)
+                namespaces = [namespace["ns"] for namespace in data]
+            except RequestError:
+                unreadable.append(store)
+                continue
+
+            for ns in namespaces:
+                prefix = f"{store}:{ns}/" if ns else f"{store}:"
+                try:
+                    groups = self.request(
+                        f"{url}/groups", params={"ns": ns}, raise_error=True, raise_no_response=True
+                    )
+                except NoResponseError:
+                    # More timeouts could exceed the time limit of the monitoring system
+                    unreadable.append(
+                        f"{prefix.rstrip(':/')} (no response, rest of the datastore skipped)"
+                    )
+                    break
+                except RequestError:
+                    unreadable.append(prefix.rstrip(":/"))
+                    continue
+
+                for group in groups:
+                    name = f"{group['backup-type']}/{group['backup-id']}"
+                    if name not in self.options.ignore_groups:
+                        # The only snapshot of a group can be unfinished
+                        if "index.json.blob" not in group["files"]:
+                            unfinished.append(prefix + name)
+                        # 0 if the group has no snapshots
+                        if group["last-backup"]:
+                            ages[prefix + name] = max(0, int(now - group["last-backup"]))
+
+        warning = self.threshold_warning("age")
+        critical = self.threshold_critical("age")
+        finished = {name: age for name, age in ages.items() if name not in unfinished}
+        outdated = []
+        for name, age in sorted(ages.items(), key=lambda item: item[1], reverse=True):
+            if critical is not None and critical.check(age):
+                state = CheckState.CRITICAL
+            elif warning is not None and warning.check(age):
+                state = CheckState.WARNING
+            else:
+                break
+            if name in unfinished:
+                unfinished.remove(name)
+                outdated.append(
+                    f"- {name}: started {age / 86400:.1f} days ago, not finished ({state.name})"
+                )
+            else:
+                outdated.append(f"- {name}: {age / 86400:.1f} days ({state.name})")
+            self.check_result = max(self.check_result, state, key=self._get_severity)
+
+        if outdated:
+            self.check_message = f"{len(outdated)} of {len(ages)} last backups are too old:\n"
+            self.check_message += "\n".join(outdated)
+        elif finished:
+            oldest = max(finished, key=finished.get)
+            self.check_message = (
+                f"{len(finished)} last backups checked, the oldest is {oldest} "
+                f"({finished[oldest] / 86400:.1f} days)"
+            )
+        elif unfinished:
+            self.check_message = "No finished backups"
+        elif unreadable:
+            self.check_message = "No backups could be checked"
+        else:
+            self.check_result = CheckState.UNKNOWN
+            self.check_message = (
+                "No backups found. Check if the API user has the 'Datastore.Audit' privilege"
+            )
+
+        if unfinished:
+            self.check_message += f"\nNo finished backup yet: {', '.join(unfinished)}"
+
+        if unreadable:
+            self.check_result = max(self.check_result, CheckState.UNKNOWN, key=self._get_severity)
+            self.check_message += f"\nCould not read: {', '.join(unreadable)}"
+
+        if ages:
+            self.add_perfdata(
+                "oldest_backup", max(ages.values()), unit="s", warning=warning, critical=critical
+            )
+
     @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
         """Check version of the product."""
@@ -2222,6 +2328,14 @@ class CheckPVE:
                 action="append",
                 metavar="NAME",
                 help="Ignore datastore NAME and its jobs and backups in checks",
+                default=[],
+            )
+            check_opts.add_argument(
+                "--ignore-group",
+                dest="ignore_groups",
+                action="append",
+                metavar="GROUP",
+                help="Ignore backup group GROUP (e.g. vm/100) in backup age check",
                 default=[],
             )
 

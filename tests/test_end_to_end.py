@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from check_pve import CHECK_MODES, PBS, PVE, CheckState, main
 
@@ -27,6 +28,18 @@ VM = {
     "maxdisk": 10,
 }
 NODES = [{"type": "node", "node": "n1", "status": "online"}]
+GROUP_100 = {
+    "backup-type": "vm",
+    "backup-id": "100",
+    "last-backup": NOW - 86400,
+    "files": ["index.json.blob"],
+}
+GROUP_101 = {**GROUP_100, "backup-type": "ct", "backup-id": "101", "last-backup": NOW - 2 * 86400}
+BACKUP_GROUPS = {
+    "admin/datastore": [{"store": "ds1"}],
+    "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "ns1"}],
+    "admin/datastore/ds1/groups": [{**GROUP_100, "ns": ""}, {**GROUP_101, "ns": "ns1"}],
+}
 # Jobs without state are running or never ran
 PBS_JOBS = {
     "admin/gc": [{"store": "ds1", "last-run-state": "OK"}],
@@ -72,6 +85,14 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         params = kwargs.get("params") or {}
         if "since" in params:
             data = [task for task in data if task["starttime"] >= params["since"]]
+        if "ns" in params:
+            if params["ns"] == "slow":
+                raise requests.exceptions.ReadTimeout
+            if params["ns"] == "partial":
+                raise requests.exceptions.ConnectionError("Read timed out.")
+            if params["ns"] == "broken":
+                return MagicMock(ok=False, status_code=500, reason="error")
+            data = [group for group in data if group["ns"] == params["ns"]]
         if params.get("limit"):
             data = data[: params["limit"]]
         return MagicMock(ok=True, json=lambda: {"data": data})
@@ -839,6 +860,114 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             0,
             "1 backup tasks successful, 0 backup",
             id="pbs failed backup of other datastore",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 200000 -c 300000",
+            BACKUP_GROUPS,
+            0,
+            "2 last backups checked, the oldest is ds1:ns1/ct/101 (2.0 days)|",
+            id="recent backups",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 100000 -c 300000",
+            BACKUP_GROUPS,
+            1,
+            "1 of 2 last backups are too old:\n- ds1:ns1/ct/101: 2.0 days (WARNING)",
+            id="old backup in namespace",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 3600 -c 100000",
+            BACKUP_GROUPS,
+            2,
+            "- ds1:ns1/ct/101: 2.0 days (CRITICAL)\n- ds1:vm/100: 1.0 days (WARNING)",
+            id="several old backups",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 100000 -c 100000 --ignore-group ct/101",
+            BACKUP_GROUPS,
+            0,
+            "1 last backups checked",
+            id="ignored backup group",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 200000 -c 300000",
+            {**BACKUP_GROUPS, "admin/datastore/ds1/namespace": 400},
+            3,
+            "Could not read: ds1",
+            id="unreadable datastore",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 3600 -c 7200",
+            {**BACKUP_GROUPS, "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "broken"}]},
+            2,
+            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:broken",
+            id="old backup and unreadable namespace",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 200000 -c 300000",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/groups": [
+                    {**GROUP_100, "ns": ""},
+                    {**GROUP_101, "ns": "", "files": []},
+                ],
+            },
+            0,
+            "No finished backup yet: ds1:ct/101",
+            id="unfinished first backup",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 200000 -c 300000",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/groups": [
+                    {**GROUP_100, "ns": ""},
+                    {**GROUP_101, "ns": "", "files": [], "last-backup": 0},
+                ],
+            },
+            0,
+            "1 last backups checked, the oldest is ds1:vm/100 (1.0 days)\nNo finished backup yet: ds1:ct/101",
+            id="backup group without snapshots",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 3600 -c 7200",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/groups": [{**GROUP_100, "ns": "", "files": []}],
+            },
+            2,
+            "1 of 1 last backups are too old:\n- ds1:vm/100: started 1.0 days ago, not finished (CRITICAL)|",
+            id="unfinished first backup for too long",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 200000 -c 300000",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/groups": [{**GROUP_100, "ns": "", "files": []}],
+            },
+            0,
+            "No finished backups\nNo finished backup yet: ds1:vm/100|",
+            id="only unfinished backups",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 3600 -c 7200",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "slow"}, {"ns": "ns1"}],
+            },
+            2,
+            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:slow (no response, rest of the datastore skipped)|",
+            id="old backup and namespace with timeout",
+        ),
+        pytest.param(
+            "--product pbs -m backup-age -w 3600 -c 7200",
+            {
+                **BACKUP_GROUPS,
+                "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "partial"}, {"ns": "ns1"}],
+            },
+            2,
+            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:partial (no response, rest of the datastore skipped)|",
+            id="old backup and namespace with partial response",
         ),
     ],
 )
