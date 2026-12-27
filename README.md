@@ -175,7 +175,7 @@ The service sets are split into two parts - one for cluster wide checks (e.g., `
 ```
 usage: check_pve.py [-h] [--version] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER] [-p API_PASSWORD |
                     -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
-                    [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
+                    [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,qdevice,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
                     [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
                     [--ignore-pools NAME] [--ignore-interface NAME] [--ignore-no-backup]
@@ -206,11 +206,11 @@ API Options:
   -k, --insecure        Don't verify HTTPS certificate
 
 Check Options:
-  -m, --mode {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}
+  -m, --mode {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,qdevice,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}
                         Mode to use.
   --check-setup         Test connection, login and privileges of the API user and exit
-  -n, --node NODE       Node to check (optional for backup, ceph-health, certificate, cluster, snapshot-age,
-                        task-queue, version, vm, vm-status)
+  -n, --node NODE       Node to check (optional for backup, ceph-health, certificate, cluster, qdevice,
+                        snapshot-age, task-queue, version, vm, vm-status)
   --name NAME           Name of storage, vm, or container
   --vmid VMID           ID of virtual machine or container
   --expected-vm-status {running,stopped,paused}
@@ -243,6 +243,14 @@ Check Options:
 ```
 ./check_pve.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m cluster
 OK - Cluster 'proxmox1' is healthy
+```
+
+**Check QDevice**
+
+Only the connection of the node behind `<API_ENDPOINT>` is checked:
+```
+./check_pve.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m qdevice
+OK - QDevice is connected to 192.0.2.10:5403
 ```
 
 **Check PVE version**

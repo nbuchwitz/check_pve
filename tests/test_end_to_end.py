@@ -424,6 +424,27 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "are healthy\n",
             id="node without bridges",
         ),
+        pytest.param(
+            "-m qdevice",
+            {"cluster/config/qdevice": {"State": "Connected", "QNetd host": "q:5403"}},
+            0,
+            "connected to q:5403",
+            id="qdevice connected",
+        ),
+        pytest.param(
+            "-m qdevice",
+            {"cluster/config/qdevice": {"State": "Connecting", "QNetd host": "q:5403"}},
+            2,
+            "not connected to q:5403 (state: Connecting)",
+            id="qdevice not connected",
+        ),
+        pytest.param(
+            "-m qdevice",
+            {"cluster/config/qdevice": {}},
+            2,
+            "not running",
+            id="qdevice service not running",
+        ),
     ],
 )
 def test_exit_code_and_output(
