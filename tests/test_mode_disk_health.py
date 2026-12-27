@@ -29,9 +29,11 @@ def disk_check(pve_instance: CheckPVE) -> CheckPVE:
         pytest.param(["sd"], False, id="device-prefix-does-not-match"),
     ],
 )
-@pytest.mark.parametrize("health", ["FAILED", "UNKNOWN"])
+@pytest.mark.parametrize(
+    "health, expected", [("FAILED", CheckState.CRITICAL), ("UNKNOWN", CheckState.WARNING)]
+)
 def test_ignore_disks(
-    disk_check: CheckPVE, ignored: List[str], excluded: bool, health: str
+    disk_check: CheckPVE, ignored: List[str], excluded: bool, health: str, expected: CheckState
 ) -> None:
     """Exclusions suppress both health warnings and wearout metrics."""
     disk_check.options = disk_check.parse_args(
@@ -48,7 +50,7 @@ def test_ignore_disks(
         assert disk_check.check_message == "All disks are healthy"
         assert disk_check.perfdata == []
     else:
-        assert disk_check.check_result == CheckState.WARNING
+        assert disk_check.check_result == expected
         assert "/dev/sdb with serial 'AbC123'" in disk_check.check_message
         assert disk_check.perfdata == ["wearout_sdb=90%;;;0;"]
 
@@ -61,8 +63,12 @@ def test_ignore_disks(
         pytest.param({"serial": ""}, id="empty"),
     ],
 )
-@pytest.mark.parametrize("health", ["FAILED", "UNKNOWN"])
-def test_missing_serial(disk_check: CheckPVE, serial_fields: Dict, health: str) -> None:
+@pytest.mark.parametrize(
+    "health, expected", [("FAILED", CheckState.CRITICAL), ("SMART Disabled", CheckState.WARNING)]
+)
+def test_missing_serial(
+    disk_check: CheckPVE, serial_fields: Dict, health: str, expected: CheckState
+) -> None:
     """Disks without serials remain reportable even with an empty exclusion."""
     disk_check.options.ignore_disks = [""]
     disk = {"devpath": "/dev/sdb", "health": health, "wearout": "N/A", **serial_fields}
@@ -70,7 +76,7 @@ def test_missing_serial(disk_check: CheckPVE, serial_fields: Dict, health: str) 
     with patch.object(CheckPVE, "request", return_value=[disk]):
         disk_check.check_disks()
 
-    assert disk_check.check_result == CheckState.WARNING
+    assert disk_check.check_result == expected
     assert "/dev/sdb with serial ''" in disk_check.check_message
     assert disk_check.perfdata == []
 
@@ -86,7 +92,7 @@ def test_exclusion_keeps_other_disks_checked(disk_check: CheckPVE) -> None:
     with patch.object(CheckPVE, "request", return_value=disks):
         disk_check.check_disks()
 
-    assert disk_check.check_result == CheckState.WARNING
+    assert disk_check.check_result == CheckState.CRITICAL
     assert disk_check.check_message == (
         "1 of 2 disks failed the health test:\n- /dev/sdb with serial 'OTHER'\n"
     )

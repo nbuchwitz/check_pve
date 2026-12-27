@@ -411,14 +411,13 @@ class CheckPVE:
             if name.lower() in ignore_disks or (serial and serial.lower() in ignore_disks):
                 continue
 
-            if disk["health"] == "UNKNOWN":
+            if disk["health"] in ("UNKNOWN", "SMART Disabled"):
                 if self.check_result != CheckState.CRITICAL:
                     self.check_result = CheckState.WARNING
                 unknown.append({"serial": serial, "device": disk["devpath"]})
 
             elif disk["health"] not in ("PASSED", "OK"):
-                if self.check_result != CheckState.CRITICAL:
-                    self.check_result = CheckState.WARNING
+                self.check_result = CheckState.CRITICAL
                 failed.append({"serial": serial, "device": disk["devpath"]})
 
             if disk["wearout"] != "N/A":
