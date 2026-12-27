@@ -178,6 +178,70 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="old snapshot of another vm",
         ),
         pytest.param(
+            "-m snapshot-age -c 10",
+            {
+                "cluster/resources": [
+                    {"type": "qemu", "vmid": 100, "name": "web", "node": "n1"},
+                    {"type": "lxc", "vmid": 101, "name": "db", "node": "n2"},
+                ],
+                "nodes/n1/qemu/100/snapshot": 595,
+                "nodes/n2/lxc/101/snapshot": [{"name": "old", "snaptime": NOW - 999}],
+            },
+            2,
+            "is CRITICAL\nCould not read snapshots of: all guests on node 'n1'",
+            id="old snapshot and offline node",
+        ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {
+                "cluster/resources": [
+                    {"type": "qemu", "vmid": 100, "name": "web", "node": "n1"},
+                    {"type": "lxc", "vmid": 101, "name": "db", "node": "n2"},
+                ],
+                "nodes/n1/qemu/100/snapshot": [{"name": "old", "snaptime": NOW - 999}],
+                "nodes/n2/lxc/101/snapshot": requests.exceptions.ReadTimeout(),
+            },
+            2,
+            "is CRITICAL\nCould not read snapshots of: 101 (no response",
+            id="old snapshot and timeout",
+        ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {
+                "cluster/resources": [VM, {**VM, "name": "db", "vmid": 101}],
+                "nodes/n1/qemu/100/snapshot": None,
+                "nodes/n1/qemu/101/snapshot": [{"name": "old", "snaptime": NOW - 999}],
+            },
+            2,
+            "is CRITICAL\nCould not read snapshots of: 100",
+            id="old snapshot and guest without data",
+        ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {
+                "cluster/resources": [VM, {**VM, "name": "db", "vmid": 101}],
+                "nodes/n1/qemu/100/snapshot": [{"name": "old", "snaptime": NOW - 999}],
+                "nodes/n1/qemu/101/snapshot": [{"name": "new"}],
+            },
+            2,
+            "is CRITICAL\nCould not read snapshots of: 101 (no time for 'new')",
+            id="old snapshot and snapshot without time",
+        ),
+        pytest.param(
+            "-m snapshot-age -c 10",
+            {
+                "cluster/resources": [
+                    {"type": "qemu", "vmid": 100, "name": "web", "node": "n1"},
+                    {"type": "lxc", "vmid": 101, "name": "db", "node": "n2"},
+                ],
+                "nodes/n1/qemu/100/snapshot": 500,
+                "nodes/n2/lxc/101/snapshot": [{"name": "current"}],
+            },
+            3,
+            "No snapshots found\nCould not read snapshots of: 100",
+            id="no snapshots and unreadable guest",
+        ),
+        pytest.param(
             "-m certificate",
             {
                 "cluster/resources": [
