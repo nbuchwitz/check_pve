@@ -1228,12 +1228,12 @@ class CheckPVE:
 
                 remaining_not_backed_up = sorted(list(set(guest_ids) - set(ignored_vmids)))
                 if len(remaining_not_backed_up) > 0:
-                    if self.check_result not in [CheckState.CRITICAL, CheckState.UNKNOWN]:
+                    if self.check_result != CheckState.CRITICAL:
                         self.check_result = CheckState.WARNING
-                        self.check_message += (
-                            "\nThere are unignored guests not covered by any backup schedule: "
-                            + ", ".join(map(str, remaining_not_backed_up))
-                        )
+                    self.check_message += (
+                        "\nThere are unignored guests not covered by any backup schedule: "
+                        + ", ".join(map(str, remaining_not_backed_up))
+                    )
 
     def check_snapshot_age(self, idx: Optional[Union[str, int]]) -> None:
         """Check age of snapshots."""
