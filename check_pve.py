@@ -1233,7 +1233,7 @@ class CheckPVE:
             return
 
         # Get certificate info for each node
-        expiring_soon = []
+        expiring = []
         expired = []
         cert_info = []
         unreadable = []
@@ -1247,6 +1247,7 @@ class CheckPVE:
         if critical_days is None:
             critical_days = CheckThreshold(7)
 
+        self.check_result = CheckState.OK
         for node in nodes:
             node_name = node.get("node")
             cert_url = self.get_url(f"nodes/{node_name}/certificates/info")
@@ -1290,37 +1291,23 @@ class CheckPVE:
             )
 
             # Check against thresholds
+            state = self.get_state(days_left, warning_days, critical_days, lower=True)
             if days_left < 0:
+                state = CheckState.CRITICAL
                 expired.append(f"{node_name}/{filename}")
-            elif critical_days.check(days_left, lower=True):
-                expiring_soon.append((node_name, filename, days_left, "CRITICAL"))
-            elif warning_days.check(days_left, lower=True):
-                expiring_soon.append((node_name, filename, days_left, "WARNING"))
+            elif state != CheckState.OK:
+                expiring.append((days_left, f"{node_name}/{filename}"))
+            self.raise_result(state)
 
-        # Determine check result
+        messages = []
         if expired:
-            self.check_result = CheckState.CRITICAL
-            self.check_message = f"{len(expired)} certificate(s) expired: {', '.join(expired)}"
-        elif expiring_soon:
-            critical_certs = [c for c in expiring_soon if c[3] == "CRITICAL"]
-            warning_certs = [c for c in expiring_soon if c[3] == "WARNING"]
+            messages.append(f"{len(expired)} certificate(s) expired: {', '.join(expired)}")
+        if expiring:
+            details = ", ".join(f"{cert} expires in {days} days" for days, cert in sorted(expiring))
+            messages.append(f"{len(expiring)} certificate(s) expiring soon: {details}")
 
-            if critical_certs:
-                self.check_result = CheckState.CRITICAL
-                messages = []
-                for node_name, filename, days, _ in critical_certs:
-                    messages.append(f"{node_name}/{filename} expires in {days} days")
-                self.check_message = (
-                    f"{len(critical_certs)} certificate(s) expiring soon: {', '.join(messages)}"
-                )
-            else:
-                self.check_result = CheckState.WARNING
-                messages = []
-                for node_name, filename, days, _ in warning_certs:
-                    messages.append(f"{node_name}/{filename} expires in {days} days")
-                self.check_message = (
-                    f"{len(warning_certs)} certificate(s) expiring soon: {', '.join(messages)}"
-                )
+        if messages:
+            self.check_message = "\n".join(messages)
         elif unreadable:
             self.check_result = CheckState.UNKNOWN
         else:

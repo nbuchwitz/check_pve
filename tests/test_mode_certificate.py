@@ -159,6 +159,29 @@ def test_arguments(pve_instance: CheckPVE) -> None:
             CheckState.CRITICAL,
             "node1/pveproxy-ssl.pem expires in",
         ),
+        (
+            # Expired certificate does not hide the ones which expire soon
+            [{"type": "node", "node": "node1"}, {"type": "node", "node": "node2"}],
+            {
+                "node1": [
+                    {
+                        "filename": "pve-ssl.pem",
+                        "notafter": (datetime.now(timezone.utc) - timedelta(days=1)).timestamp(),
+                    }
+                ],
+                "node2": [
+                    {
+                        "filename": "pve-ssl.pem",
+                        "notafter": (datetime.now(timezone.utc) + timedelta(days=20)).timestamp(),
+                    }
+                ],
+            },
+            None,
+            30,
+            7,
+            CheckState.CRITICAL,
+            "expired: node1/pve-ssl.pem\n1 certificate(s) expiring soon: node2/pve-ssl.pem",
+        ),
     ],
     ids=[
         "all valid",
@@ -168,6 +191,7 @@ def test_arguments(pve_instance: CheckPVE) -> None:
         "multi-node with expiring",
         "specific node valid",
         "pveproxy-ssl.pem preferred",
+        "expired and expiring",
     ],
 )
 @patch.object(CheckPVE, "request")
