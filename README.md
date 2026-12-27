@@ -220,6 +220,17 @@ OK - CPU usage is 2.4%|usage=2.4%;;
 OK - Memory usage is 37.44%|usage=37.44%;; used=96544.72MB;;;257867.91
 ```
 
+**Check for updates**
+
+Without thresholds, a single pending update results in WARNING:
+```
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m updates -n node1
+WARNING - 6 pending updates
+
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m updates -n node1 -w 100 -c 250
+OK - 6 pending updates
+```
+
 **Check disk-health**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m disk-health -n node1
