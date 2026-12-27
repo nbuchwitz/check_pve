@@ -5,7 +5,7 @@
 # check_pve.py - A check plugin for Proxmox Virtual Environment (PVE).
 # Copyright (C) 2018-2026  Nicolai Buchwitz <nb@tipi-net.de>
 #
-# Version: 1.6.0
+# Version: 2.0.0
 #
 # ------------------------------------------------------------------------------
 # This program is free software; you can redistribute it and/or
@@ -212,7 +212,7 @@ class ArgumentParser(argparse.ArgumentParser):
 class CheckPVE:
     """Check command for Proxmox VE."""
 
-    VERSION = "1.6.0"
+    VERSION = "2.0.0"
     API_URL = "https://{hostname}:{port}/api2/json/{command}"
     BASIC_PRIVILEGES = {"/": "Sys.Audit", "/storage": "Datastore.Audit", "/vms": "VM.Audit"}
     UNIT_SCALE = {
