@@ -1000,10 +1000,11 @@ class CheckPVE:
                         }
                     )
 
-                # Bond is down if no slaves are active
-                if not active_slaves and slaves:
+                # The API never reports an Open vSwitch bond as active
+                is_down = iface_type == "bond" and not is_active
+                if is_down or (slaves and not active_slaves):
                     interfaces_down.append(
-                        {"name": iface_name, "type": iface_type, "reason": "No active bond members"}
+                        {"name": iface_name, "type": iface_type, "reason": "Bond is down"}
                     )
 
             # Check if bridge/vlan/regular interface is down
