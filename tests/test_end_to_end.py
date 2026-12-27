@@ -213,6 +213,16 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="inverted thresholds of one datastore",
         ),
         pytest.param(
+            "--product pbs -m datastore --ignore-datastore ds1",
+            {
+                "admin/datastore": [{"store": "ds1"}],
+                "status/datastore-usage": [{"store": "ds1", "total": 100, "used": 1, "avail": 99}],
+            },
+            3,
+            "All datastores are ignored",
+            id="all datastores ignored",
+        ),
+        pytest.param(
             "-m certificate -w 3",
             {},
             3,

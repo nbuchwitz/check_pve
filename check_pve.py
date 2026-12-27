@@ -1372,13 +1372,14 @@ class CheckPVE:
         maintenance = {
             store["store"]: store.get("maintenance") for store in self.api.get("admin/datastore")
         }
-        stores = [
-            store
-            for store in self.api.get("status/datastore-usage")
-            if self._is_store_selected(store["store"])
-        ]
+        data = self.api.get("status/datastore-usage")
+        stores = [store for store in data if self._is_store_selected(store["store"])]
         if not stores:
             self.raise_result(CheckState.UNKNOWN)
+            if data and not name:
+                self.check_message = "All datastores are ignored"
+                return
+
             self.check_message = f"Datastore '{name}' not found" if name else "No datastores found"
             self.check_message += ". Check if the API user has the 'Datastore.Audit' privilege"
             return
