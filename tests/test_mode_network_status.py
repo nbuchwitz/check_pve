@@ -57,8 +57,8 @@ def test_arguments(pve_instance: CheckPVE) -> None:
                     "slaves": "ens1 ens2",
                     "bond_mode": "802.3ad",
                 },
-                {"iface": "ens1", "type": "eth", "active": 1, "slave": 1},
-                {"iface": "ens2", "type": "eth", "active": 0, "slave": 1},
+                {"iface": "ens1", "type": "eth", "active": 1},
+                {"iface": "ens2", "type": "eth", "active": 0},
                 {"iface": "vmbr0", "type": "bridge", "active": 1},
             ],
             None,
@@ -85,12 +85,32 @@ def test_arguments(pve_instance: CheckPVE) -> None:
         (
             # Bridge down
             [
-                {"iface": "vmbr0", "type": "bridge", "active": 0, "slave": 0},
+                {"iface": "vmbr0", "type": "bridge", "active": 0},
                 {"iface": "ens1", "type": "eth", "active": 1},
             ],
             None,
             CheckState.CRITICAL,
             "Interface 'vmbr0' is down",
+        ),
+        (
+            # Unused port, as reported by PVE 9
+            [
+                {"iface": "eno1", "type": "eth", "exists": 1, "method": "manual"},
+                {"iface": "vmbr0", "type": "bridge", "active": 1},
+            ],
+            None,
+            CheckState.OK,
+            "All network interfaces on node 'test-node' are healthy",
+        ),
+        (
+            # Port of a bridge down
+            [
+                {"iface": "eno1", "type": "eth", "exists": 1, "method": "manual"},
+                {"iface": "vmbr0", "type": "bridge", "active": 1, "bridge_ports": "eno1"},
+            ],
+            None,
+            CheckState.CRITICAL,
+            "Interface 'eno1' is down",
         ),
         (
             # Specific interface check - healthy
@@ -142,6 +162,8 @@ def test_arguments(pve_instance: CheckPVE) -> None:
         "bond degraded",
         "bond down",
         "bridge down",
+        "unused port",
+        "bridge port down",
         "specific interface healthy",
         "specific interface degraded",
         "interface not found",
@@ -181,8 +203,8 @@ def test_check_network_status_with_ignore(
             "slaves": "ens1 ens2",
             "bond_mode": "802.3ad",
         },
-        {"iface": "ens1", "type": "eth", "active": 1, "slave": 1},
-        {"iface": "ens2", "type": "eth", "active": 0, "slave": 1},
+        {"iface": "ens1", "type": "eth", "active": 1},
+        {"iface": "ens2", "type": "eth", "active": 0},
         {"iface": "vmbr0", "type": "bridge", "active": 0},
     ]
     mock_request.return_value = mock_response
@@ -213,8 +235,8 @@ def test_check_network_status_bond_with_primary(
             "bond_mode": "active-backup",
             "bond-primary": "ens1",
         },
-        {"iface": "ens1", "type": "eth", "active": 0, "slave": 1},
-        {"iface": "ens2", "type": "eth", "active": 1, "slave": 1},
+        {"iface": "ens1", "type": "eth", "active": 0},
+        {"iface": "ens2", "type": "eth", "active": 1},
     ]
     mock_request.return_value = mock_response
 
@@ -243,8 +265,8 @@ def test_check_network_status_bond_primary_active(
             "bond_mode": "active-backup",
             "bond-primary": "ens1",
         },
-        {"iface": "ens1", "type": "eth", "active": 1, "slave": 1},
-        {"iface": "ens2", "type": "eth", "active": 0, "slave": 1},
+        {"iface": "ens1", "type": "eth", "active": 1},
+        {"iface": "ens2", "type": "eth", "active": 0},
     ]
     mock_request.return_value = mock_response
 
