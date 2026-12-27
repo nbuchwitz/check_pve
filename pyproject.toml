@@ -12,7 +12,6 @@ lint.select = [
     "Q",   # flake8-quotes
 ]
 lint.ignore = [
-    "ANN101", # missing-type-self
     "D107",   # undocumented-public-init
 ]
 

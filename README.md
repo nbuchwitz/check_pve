@@ -18,7 +18,6 @@ Icinga check command for Proxmox VE via API
 
 This check command supports **Python 3.9 through 3.15** and depends on the following modules:
  * requests
- * argparse
  * packaging
 
 The test suite runs against each supported Python minor version in CI.
