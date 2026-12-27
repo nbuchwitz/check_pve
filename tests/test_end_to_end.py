@@ -124,6 +124,8 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         if isinstance(data, int):
             return MagicMock(ok=False, status_code=data, reason="error")
         params = kwargs.get("params") or {}
+        if path == "cluster/resources" and params.get("type") == "vm":
+            data = [item for item in data if item.get("type") != "node"]
         if "since" in params:
             data = [task for task in data if task["starttime"] >= params["since"]]
         if "ns" in params:
@@ -144,6 +146,14 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             main()
 
     return result.value.code, capsys.readouterr().out
+
+
+def test_guest_named_like_template(capsys: pytest.CaptureFixture) -> None:
+    """Prefer a guest over a template with the same name."""
+    template = guest(101, "web", template=1, status="stopped")
+    code, output = run("-m vm-status --name web", {"cluster/resources": [template, VM]}, capsys)
+    assert code == 0
+    assert "is running" in output
 
 
 @pytest.mark.parametrize(
@@ -1799,3 +1809,42 @@ def test_readme_lists_all_modes() -> None:
         rows = [line.split("|") for line in readme.splitlines() if line.count("|") == 5]
         listed = {row[1].strip(" `") for row in rows if row[column].strip() == "✓"}
         assert listed == {mode.name for mode in CHECK_MODES[product].values()}
+
+
+@pytest.mark.parametrize("mode", ["vm", "vm-status"])
+def test_ambiguous_guest(mode: str, capsys: pytest.CaptureFixture) -> None:
+    guests = [VM, {**VM, "vmid": 101, "status": "stopped"}]
+    code, output = run(f"-m {mode} --name web", {"cluster/resources": guests}, capsys)
+    assert code == 3
+    assert "--vmid" in output
+
+
+@pytest.mark.parametrize("mode", ["task-queue", "task-queue -c delta:60", "snapshot-age"])
+@pytest.mark.parametrize("node, expected", [("n1", 0), ("typo", 3)])
+def test_empty_node(mode: str, node: str, expected: int, capsys: pytest.CaptureFixture) -> None:
+    api = {
+        "cluster/resources": NODES,
+        "cluster/tasks": [],
+        "nodes/n1/tasks": [],
+        "access/permissions": PERMISSIONS,
+    }
+    code, output = run(f"-m {mode} -n {node}", api, capsys)
+    assert code == expected
+    if expected:
+        assert "Node 'typo' not found" in output
+
+
+@pytest.mark.parametrize("store, expected", [("ds1", 0), ("typo", 3)])
+def test_empty_backup_history(store: str, expected: int, capsys: pytest.CaptureFixture) -> None:
+    api = {"admin/datastore": [{"store": "ds1"}], "nodes/localhost/tasks": []}
+    code, output = run(f"--product pbs -m backup --name {store}", api, capsys)
+    assert code == expected
+    if expected:
+        assert "Datastore 'typo' not found" in output
+
+
+def test_unsupported_interface(capsys: pytest.CaptureFixture) -> None:
+    api = {"nodes/n1/network": [{"iface": "port", "type": "OVSPort", "active": 0}]}
+    code, output = run("-m network-status -n n1 --name port", api, capsys)
+    assert code == 3
+    assert "OVSPort" in output

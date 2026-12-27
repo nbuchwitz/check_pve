@@ -559,10 +559,8 @@ class CheckPVE:
     def _report_no_guests(self, data: List[Dict]) -> None:
         """Set the result if there are no guests to check, which is normal for an empty node."""
         node = self.options.node
-        if node is not None and node not in self._get_nodes():
-            self.raise_result(CheckState.UNKNOWN)
-            self.check_message = f"Node '{node}' not found"
-        elif data or self._has_privilege("/vms", "VM.Audit"):
+        self._validate_node()
+        if data or self._has_privilege("/vms", "VM.Audit"):
             self.check_message = "No guests to check" + (f" on node '{node}'" if node else "")
         else:
             self.raise_result(CheckState.UNKNOWN)
@@ -600,6 +598,13 @@ class CheckPVE:
             self.check_message = f"VM or LXC '{self.options.name or self.options.vmid}' not found"
             self.raise_result(CheckState.WARNING)
             return
+
+        if len(guests) > 1:
+            guests = [guest for guest in guests if not guest.get("template")] or guests
+        if len(guests) > 1:
+            raise RequestError(
+                f"Multiple guests named '{self.options.name}', select one with --vmid"
+            )
 
         vm = guests[0]
         status = vm["status"]
@@ -661,6 +666,12 @@ class CheckPVE:
         """Get the names of all nodes of the cluster and their status."""
         resources = self.api.get("cluster/resources", params={"type": "node"})
         return {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
+
+    def _validate_node(self) -> None:
+        """Distinguish an empty result from a missing node."""
+        node = self.options.node
+        if node and node not in self._get_nodes():
+            raise RequestError(f"Node '{node}' not found")
 
     @check_mode("disk-health", products=(PVE, PBS), metrics=(Metric("wearout_<disk>", lower=True),))
     def check_disks(self) -> None:
@@ -1112,6 +1123,9 @@ class CheckPVE:
                 if iface_name not in active and not is_expected_down:
                     down.append(iface_name)
 
+            elif name:
+                raise RequestError(f"Unsupported interface type '{iface_type}' for '{name}'")
+
         if not found:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message = (
@@ -1174,6 +1188,8 @@ class CheckPVE:
             tasks = self.api.get("cluster/tasks")
             if self.options.node is not None:
                 tasks = [t for t in tasks if t.get("node") == self.options.node]
+                if not tasks:
+                    self._validate_node()
 
         # Running tasks have no status in cluster/tasks and "RUNNING" in the task history
         running_tasks = [t for t in tasks if t.get("status", "RUNNING") == "RUNNING"]
@@ -1685,6 +1701,11 @@ class CheckPVE:
             else:
                 success += 1
 
+        if self.options.name and not success and not failed:
+            stores = self.api.get("admin/datastore")
+            if not any(store["store"] == self.options.name for store in stores):
+                raise RequestError(f"Datastore '{self.options.name}' not found")
+
         self.check_message = (
             f"{success} backup tasks successful, {len(failed)} backup tasks failed "
             f"within the last {delta}s"
@@ -1835,6 +1856,8 @@ class CheckPVE:
         cluster/tasks only contains the last 25 tasks of each node.
         """
         status = self._get_nodes()
+        if self.options.node and self.options.node not in status:
+            raise RequestError(f"Node '{self.options.node}' not found")
         nodes = [self.options.node] if self.options.node else list(status)
         if not nodes:
             raise RequestError("No nodes found in cluster")
@@ -2024,6 +2047,8 @@ class CheckPVE:
                         (state, f"{vm_id} ({vm_name}): snapshot '{name}' taken on {taken}")
                     )
 
+        if not found:
+            self._validate_node()
         if idx and not found:
             self.raise_result(CheckState.UNKNOWN)
             self.check_message = f"VM or LXC '{idx}' not found"
