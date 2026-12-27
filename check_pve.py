@@ -137,6 +137,40 @@ class RequestError(Exception):
         super().__init__(self.message)
 
 
+class Product(NamedTuple):
+    """Differences between the APIs of the supported products."""
+
+    name: str
+    short: str
+    port: int
+    token_separator: str
+    default_node: Optional[str]
+    basic_privileges: Tuple[Tuple[str, str], ...]
+
+
+PVE = Product(
+    name="Proxmox VE",
+    short="PVE",
+    port=8006,
+    token_separator="=",
+    default_node=None,
+    basic_privileges=(
+        ("/", "Sys.Audit"),
+        ("/storage", "Datastore.Audit"),
+        ("/vms", "VM.Audit"),
+    ),
+)
+PBS = Product(
+    name="Proxmox Backup Server",
+    short="PBS",
+    port=8007,
+    token_separator=":",
+    default_node="localhost",
+    basic_privileges=(("/", "Sys.Audit"), ("/datastore", "Datastore.Audit")),
+)
+PRODUCTS = {"pve": PVE, "pbs": PBS}
+
+
 class Privilege(NamedTuple):
     """Privilege which a check needs in addition to the basic ones."""
 
@@ -144,6 +178,7 @@ class Privilege(NamedTuple):
     names: Tuple[str, ...]
     purpose: str
     before: Optional[str]
+    product: Product
 
     def __str__(self) -> str:
         """Return the sufficient privileges and their path."""
@@ -151,17 +186,21 @@ class Privilege(NamedTuple):
 
 
 def requires_privilege(
-    path: str, *names: str, purpose: str = "", before: Optional[str] = None
+    path: str,
+    *names: str,
+    purpose: str = "",
+    before: Optional[str] = None,
+    product: Product = PVE,
 ) -> Callable:
     """Annotate a check with an additional privilege, of which any of the names is sufficient.
 
-    Use before if only versions of Proxmox VE older than the given one need it.
+    Use before if only versions of the product older than the given one need it.
     """
 
     def annotate(check: Callable) -> Callable:
         check.privileges = (
             *getattr(check, "privileges", ()),
-            Privilege(path, names, purpose, before),
+            Privilege(path, names, purpose, before, product),
         )
         return check
 
@@ -169,10 +208,11 @@ def requires_privilege(
 
 
 class CheckMode(NamedTuple):
-    """Check mode with the arguments it needs."""
+    """Check mode with the products it supports and the arguments it needs."""
 
     name: str
     check: Callable
+    products: Tuple[Product, ...]
     needs_node: bool
     needs_name: bool
     needs_guest: bool
@@ -186,6 +226,7 @@ CHECK_MODES: Dict[str, CheckMode] = {}
 def check_mode(
     name: str,
     *aliases: str,
+    products: Tuple[Product, ...] = (PVE,),
     needs_node: bool = True,
     needs_name: bool = False,
     needs_guest: bool = False,
@@ -194,7 +235,7 @@ def check_mode(
     """Make a method available as check mode. Aliases are old spellings of the name."""
 
     def register(check: Callable) -> Callable:
-        mode = CheckMode(name, check, needs_node, needs_name, needs_guest, lower_limits)
+        mode = CheckMode(name, check, products, needs_node, needs_name, needs_guest, lower_limits)
         CHECK_MODES.update({spelling: mode for spelling in (name, *aliases)})
         return check
 
@@ -210,11 +251,11 @@ class ArgumentParser(argparse.ArgumentParser):
 
 
 class CheckPVE:
-    """Check command for Proxmox VE."""
+    """Check command for Proxmox VE and Proxmox Backup Server."""
 
+    product = PVE
     VERSION = "2.0.0"
     API_URL = "https://{hostname}:{port}/api2/json/{command}"
-    BASIC_PRIVILEGES = {"/": "Sys.Audit", "/storage": "Datastore.Audit", "/vms": "VM.Audit"}
     UNIT_SCALE = {
         "GB": 10**9,
         "MB": 10**6,
@@ -251,7 +292,7 @@ class CheckPVE:
         return open(filename, "r").readline().strip()
 
     def request(self, url: str, method: str = "get", **kwargs: Dict) -> Union[Dict, None]:
-        """Execute request against Proxmox VE API and return json data."""
+        """Execute request against the API and return json data."""
         response = None
         try:
             if method == "post":
@@ -273,18 +314,25 @@ class CheckPVE:
             else:
                 self.output(CheckState.CRITICAL, f"Unsupport request method: {method}")
         except requests.exceptions.ConnectTimeout:
-            self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Connection timeout")
+            self.output(
+                CheckState.UNKNOWN,
+                f"Could not connect to {self.product.short} API: Connection timeout",
+            )
             return None
         except requests.exceptions.ReadTimeout:
-            self.output(CheckState.UNKNOWN, "PVE API did not respond in time")
+            self.output(CheckState.UNKNOWN, f"{self.product.short} API did not respond in time")
             return None
         except requests.exceptions.SSLError:
             self.output(
-                CheckState.UNKNOWN, "Could not connect to PVE API: Certificate validation failed"
+                CheckState.UNKNOWN,
+                f"Could not connect to {self.product.short} API: Certificate validation failed",
             )
             return None
         except requests.exceptions.ProxyError:
-            self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Proxy connection failed")
+            self.output(
+                CheckState.UNKNOWN,
+                f"Could not connect to {self.product.short} API: Proxy connection failed",
+            )
             return None
         except requests.exceptions.ConnectionError as e:
             # Older Python / requests combinations may wrap SSL certificate
@@ -294,7 +342,7 @@ class CheckPVE:
             if "certificate verify failed" in msg or "ssl" in msg and "certificate" in msg:
                 self.output(
                     CheckState.UNKNOWN,
-                    "Could not connect to PVE API: Certificate validation failed",
+                    f"Could not connect to {self.product.short} API: Certificate validation failed",
                 )
             elif (
                 "name or service not known" in msg
@@ -303,13 +351,19 @@ class CheckPVE:
                 or "gaierror" in msg
             ):
                 self.output(
-                    CheckState.UNKNOWN, "Could not connect to PVE API: Failed to resolve hostname"
+                    CheckState.UNKNOWN,
+                    f"Could not connect to {self.product.short} API: Failed to resolve hostname",
                 )
             elif "connection refused" in msg:
-                self.output(CheckState.UNKNOWN, "Could not connect to PVE API: Connection refused")
+                self.output(
+                    CheckState.UNKNOWN,
+                    f"Could not connect to {self.product.short} API: Connection refused",
+                )
             else:
                 # Fallback to showing the underlying exception message for clarity
-                self.output(CheckState.UNKNOWN, f"Could not connect to PVE API: {str(e)}")
+                self.output(
+                    CheckState.UNKNOWN, f"Could not connect to {self.product.short} API: {str(e)}"
+                )
             return None
 
         if response.ok:
@@ -479,7 +533,7 @@ class CheckPVE:
             self.check_message = f"VM or LXC '{idx}' not found"
             self.check_result = CheckState.WARNING
 
-    @check_mode("disk-health", lower_limits=True)
+    @check_mode("disk-health", products=(PVE, PBS), lower_limits=True)
     def check_disks(self) -> None:
         """Check disk health on specific Proxmox VE node.
 
@@ -501,7 +555,8 @@ class CheckPVE:
             if name.lower() in ignore_disks or (serial and serial.lower() in ignore_disks):
                 continue
 
-            health = disk.get("health", "UNKNOWN")
+            # The Backup Server uses "status" with lowercase values
+            health = disk.get("health") or disk.get("status", "unknown").upper()
             if health in ("UNKNOWN", "SMART Disabled"):
                 if self.check_result != CheckState.CRITICAL:
                     self.check_result = CheckState.WARNING
@@ -511,7 +566,7 @@ class CheckPVE:
                 self.check_result = CheckState.CRITICAL
                 failed.append({"serial": serial, "device": disk["devpath"]})
 
-            if disk.get("wearout", "N/A") != "N/A":
+            if disk.get("wearout") not in (None, "N/A"):
                 metric = f"wearout_{name}"
                 self.add_perfdata(metric, disk["wearout"], lower=True)
 
@@ -610,7 +665,7 @@ class CheckPVE:
             for metric in performance_data:
                 self.add_perfdata("duration_" + metric["id"], metric["duration"], unit="s")
 
-    @check_mode("services")
+    @check_mode("services", products=(PVE, PBS))
     def check_services(self) -> None:
         """Check state of core services on Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/services")
@@ -635,7 +690,14 @@ class CheckPVE:
 
     @staticmethod
     def _is_service_failed(service: Dict[str, str]) -> bool:
-        active_state = service.get("active-state", "active")
+        if "active-state" not in service:
+            # The Backup Server only provides the systemd sub state
+            return service["state"] not in ("running", "exited", "success", "reload") and (
+                service["state"] == "failed"
+                or service.get("unit-state") in ("enabled", "enabled-runtime")
+            )
+
+        active_state = service["active-state"]
 
         # "success" and "exited" are finished oneshot services
         if service["state"] in ("running", "success"):
@@ -654,7 +716,7 @@ class CheckPVE:
 
         return service.get("unit-state") in ("enabled", "enabled-runtime")
 
-    @check_mode("subscription", lower_limits=True)
+    @check_mode("subscription", products=(PVE, PBS), lower_limits=True)
     def check_subscription(self) -> None:
         """Check subscription status on Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/subscription")
@@ -699,9 +761,11 @@ class CheckPVE:
             )
         else:
             self.check_result = CheckState.UNKNOWN
-            self.check_message = "PVE API returned unexpected status '{}'".format(data["status"])
+            self.check_message = (
+                f"{self.product.short} API returned unexpected status '{data['status']}'"
+            )
 
-    @check_mode("updates")
+    @check_mode("updates", products=(PVE, PBS))
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
     def check_updates(self) -> None:
         """Check for package updates on Proxmox VE node."""
@@ -776,7 +840,7 @@ class CheckPVE:
             self.check_result = CheckState.CRITICAL
             self.check_message = f"QDevice is not connected to {host} (state: {state})"
 
-    @check_mode("zfs-fragmentation")
+    @check_mode("zfs-fragmentation", products=(PVE, PBS))
     def check_zfs_fragmentation(self) -> None:
         """Check all or one specific ZFS pool for fragmentation."""
         name = self.options.name
@@ -848,7 +912,7 @@ class CheckPVE:
                 else:
                     self.check_message = "Fragmentation of all ZFS pools is OK"
 
-    @check_mode("zfs-health")
+    @check_mode("zfs-health", products=(PVE, PBS))
     def check_zfs_health(self) -> None:
         """Check all or one specific ZFS pool for health."""
         name = self.options.name
@@ -1310,6 +1374,14 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/storage/{name}/status")
         self.check_api_value(url, f"Usage of storage '{name}' is")
 
+    def _get_modes(self) -> Dict[str, CheckMode]:
+        """Get all spellings of the check modes which support the product."""
+        return {
+            spelling: mode
+            for spelling, mode in CHECK_MODES.items()
+            if self.product in mode.products
+        }
+
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
         permissions = self.request(self.get_url("access/permissions"), params={"path": path})
@@ -1332,8 +1404,9 @@ class CheckPVE:
         hints = {
             "Failed to resolve": "Check --api-endpoint and the DNS server",
             "Connection": "Check --api-endpoint, --api-port and the firewall",
-            "Certificate": "Trust the CA of the cluster or use --insecure",
-            "Invalid username": "The username needs a realm (e.g. monitoring@pve) and the token "
+            "Certificate": "Trust the CA of the certificate or use --insecure",
+            "Invalid username": "The username needs a realm (e.g. monitoring@"
+            f"{self.product.short.lower()}) and the token "
             "the format TOKEN_ID=TOKEN_SECRET",
         }
         hint = next((hint for text, hint in hints.items() if text in message), "")
@@ -1342,15 +1415,21 @@ class CheckPVE:
 
     def check_setup(self) -> None:
         """Test connection, login, nodes and privileges and exit with 1 if anything failed."""
-        pve_version = self.request(self.get_url("version"))["version"]
+        product_version = self.request(self.get_url("version"))["version"]
         self._print_setup_step("OK", f"Connected to {self.options.api_endpoint}")
         if self.options.api_insecure:
             self._print_setup_step("WARNING", "Certificate is not verified (--insecure)")
         else:
             self._print_setup_step("OK", "Certificate is valid")
         self._print_setup_step("OK", f"Logged in as {self.options.api_user}")
-        self._print_setup_step("OK", f"Proxmox VE {pve_version}")
+        self._print_setup_step("OK", f"{self.product.name} {product_version}")
 
+        nodes_ok = self.product is not PVE or self._check_setup_nodes()
+        privileges_ok = self._check_privileges(product_version)
+        sys.exit(0 if nodes_ok and privileges_ok else 1)
+
+    def _check_setup_nodes(self) -> bool:
+        """Print the nodes of the cluster and return False if the given one is not available."""
         resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
         nodes = {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
         node_ok = not self.options.node or nodes.get(self.options.node) == "online"
@@ -1364,26 +1443,31 @@ class CheckPVE:
                 f"Available nodes: {available}",
             )
 
-        privileges_ok = self._check_privileges(pve_version)
-        sys.exit(0 if node_ok and privileges_ok else 1)
+        return node_ok
 
-    def _check_privileges(self, pve_version: str) -> bool:
+    def _check_privileges(self, product_version: str) -> bool:
         """Print basic and optional privileges and return False if a basic one is missing."""
         missing_basic = []
         missing_optional = []
 
         print("\nBasic privileges:")
-        for path, name in self.BASIC_PRIVILEGES.items():
+        for path, name in self.product.basic_privileges:
             if self._has_privilege(path, name):
                 self._print_setup_step("OK", f"{name} on {path}")
             else:
                 self._print_setup_step("FAILED", f"{name} on {path} is missing")
                 missing_basic.append(name)
 
-        print("\nOptional privileges:")
-        for mode in dict.fromkeys(CHECK_MODES.values()):
-            for privilege in getattr(mode.check, "privileges", ()):
-                if privilege.before and version.parse(pve_version) >= version.parse(
+        optional = [
+            (mode, privilege)
+            for mode in dict.fromkeys(self._get_modes().values())
+            for privilege in getattr(mode.check, "privileges", ())
+            if privilege.product is self.product
+        ]
+        if optional:
+            print("\nOptional privileges:")
+            for mode, privilege in optional:
+                if privilege.before and version.parse(product_version) >= version.parse(
                     privilege.before
                 ):
                     continue
@@ -1396,29 +1480,46 @@ class CheckPVE:
                     missing_optional.append(privilege.names[0])
 
         if missing_basic or missing_optional:
-            assignee = f"--users '{self.options.api_user}'"
-            if self.options.api_token:
-                token_id = self.options.api_token.split("=")[0]
-                assignee += f" --tokens '{self.options.api_user}!{token_id}'"
-
-            print("\nTo add privileges, run as root on a node (find <role> with 'pveum acl list'):")
-            for names in filter(None, (missing_basic, missing_optional)):
-                print(f"  pveum role modify <role> --append --privs {','.join(names)}")
-            print("If the role is not assigned to / yet:")
-            print(f"  pveum acl modify / --roles <role> {assignee}")
+            if self.product is PBS:
+                self._print_pbs_commands()
+            else:
+                self._print_pve_commands(missing_basic, missing_optional)
 
         return not missing_basic
 
-    @check_mode("version", needs_node=False)
+    def _get_token_user(self) -> Optional[str]:
+        """Get the full name of the API token, without the secret."""
+        if not self.options.api_token:
+            return None
+        return f"{self.options.api_user}!{re.split('[=:]', self.options.api_token)[0]}"
+
+    def _print_pbs_commands(self) -> None:
+        print("\nTo add privileges, run as root on the Backup Server:")
+        for auth_id in filter(None, (self.options.api_user, self._get_token_user())):
+            print(f"  proxmox-backup-manager acl update / Audit --auth-id '{auth_id}'")
+
+    def _print_pve_commands(self, missing_basic: List[str], missing_optional: List[str]) -> None:
+        assignee = f"--users '{self.options.api_user}'"
+        token_user = self._get_token_user()
+        if token_user:
+            assignee += f" --tokens '{token_user}'"
+
+        print("\nTo add privileges, run as root on a node (find <role> with 'pveum acl list'):")
+        for names in filter(None, (missing_basic, missing_optional)):
+            print(f"  pveum role modify <role> --append --privs {','.join(names)}")
+        print("If the role is not assigned to / yet:")
+        print(f"  pveum acl modify / --roles <role> {assignee}")
+
+    @check_mode("version", products=(PVE, PBS), needs_node=False)
     def check_version(self) -> None:
-        """Check PVE version."""
+        """Check version of the product."""
         url = self.get_url("version")
         data = self.request(url)
 
         # Handle empty or malformed responses gracefully
         if not data or "version" not in data or not data.get("version"):
             self.check_result = CheckState.UNKNOWN
-            self.check_message = "Unable to determine PVE version"
+            self.check_message = f"Unable to determine {self.product.short} version"
             return
 
         if self.options.min_version and version.parse(self.options.min_version) > version.parse(
@@ -1426,14 +1527,15 @@ class CheckPVE:
         ):
             self.check_result = CheckState.CRITICAL
             self.check_message = (
-                f"Current PVE version '{data['version']}' "
+                f"Current {self.product.short} version '{data['version']}' "
                 f"({data['repoid']}) is lower than the min. "
                 f"required version '{self.options.min_version}'"
             )
         else:
             self.check_result = CheckState.OK
             self.check_message = (
-                f"Your PVE instance version '{data['version']}' ({data['repoid']}) is up to date"
+                f"Your {self.product.short} instance version '{data['version']}' "
+                f"({data['repoid']}) is up to date"
             )
 
     def _get_pool_members(self, pool: str) -> List[int]:
@@ -1643,25 +1745,25 @@ class CheckPVE:
                 self.check_result = CheckState.OK
                 self.check_message += "OK"
 
-    @check_mode("memory")
+    @check_mode("memory", products=(PVE, PBS))
     def check_memory(self) -> None:
         """Check memory usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "Memory usage is", key="memory")
 
-    @check_mode("swap")
+    @check_mode("swap", products=(PVE, PBS))
     def check_swap(self) -> None:
         """Check swap usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "Swap usage is", key="swap")
 
-    @check_mode("cpu")
+    @check_mode("cpu", products=(PVE, PBS))
     def check_cpu(self) -> None:
         """Check cpu usage of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
         self.check_api_value(url, "CPU usage is", key="cpu")
 
-    @check_mode("io-wait", "io_wait")
+    @check_mode("io-wait", "io_wait", products=(PVE, PBS))
     def check_io_wait(self) -> None:
         """Check io wait of Proxmox VE node."""
         url = self.get_url(f"nodes/{self.options.node}/status")
@@ -1790,10 +1892,26 @@ class CheckPVE:
         Accept an optional argv list for testing convenience and return the parsed
         options namespace.
         """
-        p = ArgumentParser(description="Check command for PVE hosts via API")
+        # The product decides which modes and options are available
+        product_parser = ArgumentParser(add_help=False)
+        product_parser.add_argument("--product", default="pve")
+        product_args = product_parser.parse_known_args(argv)[0]
+        self.product = PRODUCTS.get(product_args.product, PVE)
+        short = self.product.short
+        modes = self._get_modes()
+
+        p = ArgumentParser(description=f"Check command for {self.product.name} via API")
 
         p.add_argument(
             "--version", help="Show version of check command", action="store_true", default=False
+        )
+
+        p.add_argument(
+            "--product",
+            choices=PRODUCTS,
+            default="pve",
+            help="Proxmox VE (pve, default) or Proxmox Backup Server (pbs). The available modes "
+            "and options depend on it, see --product pbs --help",
         )
 
         api_opts = p.add_argument_group("API Options")
@@ -1802,37 +1920,43 @@ class CheckPVE:
             "-e",
             "-H",
             "--api-endpoint",
-            help="PVE api endpoint hostname or IP address (no additional data like paths)",
+            help=f"{short} api endpoint hostname or IP address (no additional data like paths)",
         )
-        api_opts.add_argument("--api-port", required=False, help="PVE api endpoint port")
+        api_opts.add_argument(
+            "--api-port",
+            default=self.product.port,
+            help=f"{short} api endpoint port (default: {self.product.port})",
+        )
 
         api_opts.add_argument(
             "-u",
             "--username",
             dest="api_user",
-            help="PVE api user (e.g. icinga2@pve or icinga2@pam, depending on which backend you "
-            "have chosen in proxmox)",
+            help=f"{short} api user (e.g. icinga2@{short.lower()} or icinga2@pam, depending on "
+            "which backend you have chosen in proxmox)",
         )
 
         group = api_opts.add_mutually_exclusive_group()
-        group.add_argument("-p", "--password", dest="api_password", help="PVE API user password")
+        group.add_argument(
+            "-p", "--password", dest="api_password", help=f"{short} API user password"
+        )
         group.add_argument(
             "-P",
             "--password-file",
             dest="api_password_file",
-            help="PVE API user password in a file",
+            help=f"{short} API user password in a file",
         )
         group.add_argument(
             "-t",
             "--api-token",
             dest="api_token",
-            help="PVE API token (format: TOKEN_ID=TOKEN_SECRET)",
+            help=f"{short} API token (format: TOKEN_ID=TOKEN_SECRET)",
         )
         group.add_argument(
             "-T",
             "--api-token-file",
             dest="api_token_file",
-            help="PVE API token contained in a file (format: TOKEN_ID=TOKEN_SECRET)",
+            help=f"{short} API token contained in a file (format: TOKEN_ID=TOKEN_SECRET)",
         )
 
         api_opts.add_argument(
@@ -1844,14 +1968,12 @@ class CheckPVE:
             help="Don't verify HTTPS certificate",
         )
 
-        api_opts.set_defaults(api_port=8006)
-
         check_opts = p.add_argument_group("Check Options")
 
         check_opts.add_argument(
             "-m",
             "--mode",
-            choices=sorted(CHECK_MODES),
+            choices=sorted(modes),
             help="Mode to use.",
         )
 
@@ -1863,43 +1985,27 @@ class CheckPVE:
             help="Test connection, login and privileges of the API user and exit",
         )
 
-        optional_node = sorted({m.name for m in CHECK_MODES.values() if not m.needs_node})
+        if self.product.default_node:
+            node_help = f"default: {self.product.default_node}"
+        else:
+            optional_node = sorted({m.name for m in modes.values() if not m.needs_node})
+            node_help = f"optional for {', '.join(optional_node)}"
         check_opts.add_argument(
             "-n",
             "--node",
             dest="node",
-            help=f"Node to check (optional for {', '.join(optional_node)})",
-        )
-
-        check_opts.add_argument("--name", dest="name", help="Name of storage, vm, or container")
-
-        check_opts.add_argument(
-            "--vmid", dest="vmid", type=int, help="ID of virtual machine or container"
+            default=self.product.default_node,
+            help=f"Node to check ({node_help})",
         )
 
         check_opts.add_argument(
-            "--expected-vm-status",
-            choices=("running", "stopped", "paused"),
-            help="Expected VM status",
+            "--name",
+            dest="name",
+            help="Name of ZFS pool" if self.product is PBS else "Name of storage, vm, or container",
         )
 
-        check_opts.add_argument(
-            "--ignore-vmid",
-            dest="ignore_vmids",
-            metavar="VMID",
-            action="append",
-            help="Ignore VM with vmid in checks",
-            default=[],
-            type=int,
-        )
-
-        check_opts.add_argument(
-            "--ignore-vm-status",
-            dest="ignore_vm_status",
-            action="store_true",
-            help="Ignore VM status in checks",
-            default=False,
-        )
+        if self.product is PVE:
+            self._add_pve_options(check_opts)
 
         check_opts.add_argument(
             "--ignore-service",
@@ -1918,32 +2024,6 @@ class CheckPVE:
             help="Ignore disk DISK in health check. Accepts either the device "
             "name (e.g. 'sdb') or the disk's serial number; matching is "
             "case-insensitive. Can be given multiple times.",
-            default=[],
-        )
-
-        check_opts.add_argument(
-            "--ignore-pools",
-            dest="ignore_pools",
-            action="append",
-            metavar="NAME",
-            help="Ignore VMs and containers in pool(s) NAME in checks",
-            default=[],
-        )
-
-        check_opts.add_argument(
-            "--ignore-no-backup",
-            dest="ignore_no_backup",
-            action="store_true",
-            help="Ignore not backed up VMs in backup check",
-            default=False,
-        )
-
-        check_opts.add_argument(
-            "--ignore-interface",
-            dest="ignore_interfaces",
-            action="append",
-            metavar="NAME",
-            help="Ignore network interface NAME in network status check",
             default=[],
         )
 
@@ -1982,8 +2062,8 @@ class CheckPVE:
             "--min-version",
             dest="min_version",
             type=str,
-            help="The minimum PVE version to check for. Any version lower than this will return "
-            "CRITICAL.",
+            help=f"The minimum {short} version to check for. Any version lower than this will "
+            "return CRITICAL.",
         )
 
         check_opts.add_argument(
@@ -2021,7 +2101,7 @@ class CheckPVE:
             self.options = options
             return options
 
-        mode = CHECK_MODES[options.mode]
+        mode = modes[options.mode]
         if mode.needs_node and not options.node:
             p.error(f"--mode {options.mode} requires node name (--node)")
 
@@ -2043,6 +2123,63 @@ class CheckPVE:
 
         self.options = options
         return options
+
+    @staticmethod
+    def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
+        """Add the options which only apply to modes of Proxmox VE."""
+        check_opts.add_argument(
+            "--vmid", dest="vmid", type=int, help="ID of virtual machine or container"
+        )
+
+        check_opts.add_argument(
+            "--expected-vm-status",
+            choices=("running", "stopped", "paused"),
+            help="Expected VM status",
+        )
+
+        check_opts.add_argument(
+            "--ignore-vmid",
+            dest="ignore_vmids",
+            metavar="VMID",
+            action="append",
+            help="Ignore VM with vmid in checks",
+            default=[],
+            type=int,
+        )
+
+        check_opts.add_argument(
+            "--ignore-vm-status",
+            dest="ignore_vm_status",
+            action="store_true",
+            help="Ignore VM status in checks",
+            default=False,
+        )
+
+        check_opts.add_argument(
+            "--ignore-pools",
+            dest="ignore_pools",
+            action="append",
+            metavar="NAME",
+            help="Ignore VMs and containers in pool(s) NAME in checks",
+            default=[],
+        )
+
+        check_opts.add_argument(
+            "--ignore-no-backup",
+            dest="ignore_no_backup",
+            action="store_true",
+            help="Ignore not backed up VMs in backup check",
+            default=False,
+        )
+
+        check_opts.add_argument(
+            "--ignore-interface",
+            dest="ignore_interfaces",
+            action="append",
+            metavar="NAME",
+            help="Ignore network interface NAME in network status check",
+            default=[],
+        )
 
     def __init__(self) -> None:
         self.options = {}
@@ -2068,10 +2205,11 @@ class CheckPVE:
         if self.options.api_password_file is not None:
             self.options.api_password = self.get_file_line(self.options.api_password_file)
         if self.options.api_password is not None:
-            self.__cookies["PVEAuthCookie"] = self.get_ticket()
+            self.__cookies[f"{self.product.short}AuthCookie"] = self.get_ticket()
         elif self.options.api_token is not None:
-            token = f"{self.options.api_user}!{self.options.api_token}"
-            self.__headers["Authorization"] = f"PVEAPIToken={token}"
+            secret = self.options.api_token.replace("=", self.product.token_separator, 1)
+            token = f"{self.options.api_user}!{secret}"
+            self.__headers["Authorization"] = f"{self.product.short}APIToken={token}"
 
 
 def main() -> None:

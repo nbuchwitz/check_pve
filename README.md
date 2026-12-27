@@ -1,5 +1,5 @@
 # check_pve
-Icinga check command for Proxmox VE via API
+Icinga check command for Proxmox VE and Proxmox Backup Server via API
 
 ![Linter](https://github.com/nbuchwitz/check_pve/actions/workflows/lint.yml/badge.svg)
 ![Tests](https://github.com/nbuchwitz/check_pve/actions/workflows/test.yml/badge.svg)
@@ -123,6 +123,17 @@ pveum acl modify / --users monitoring@pve --roles Monitoring
 
 For more information about the Proxmox VE privilege system, see the [documentation](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#_strong_pveum_strong_proxmox_ve_user_manager).
 
+### Create an API user on Proxmox Backup Server
+
+Create a user and an API token named `monitoring` and assign the role `Audit` to both:
+
+```
+proxmox-backup-manager user create monitoring@pbs
+proxmox-backup-manager user generate-token monitoring@pbs monitoring
+proxmox-backup-manager acl update / Audit --auth-id 'monitoring@pbs'
+proxmox-backup-manager acl update / Audit --auth-id 'monitoring@pbs!monitoring'
+```
+
 ### Test the setup
 
 Test the connection, the login and the privileges:
@@ -148,7 +159,7 @@ WARNING  SDN.Audit or SDN.Use on /sdn/zones/localnetwork is missing
 ...
 ```
 
-The output contains hints for errors and the `pveum` commands to add missing privileges. The exit code is 1 if anything failed. Missing optional privileges are only a warning.
+The output contains hints for errors and the commands to add missing privileges. The exit code is 1 if anything failed. Missing optional privileges are only a warning.
 
 Privileges which are only granted for single guests or storages are not taken into account.
 
@@ -170,11 +181,24 @@ icingacli director basket restore --verbose < pve.json
 
 The service sets are split into two parts - one for cluster wide checks (e.g., `pve-cluster` or `pve-ceph-health`) and one for per-host checks. This makes it easier to schedule downtimes during maintenances on one host. Therefore, add the `Proxmox` service set to all of your hosts and add the `Proxmox-Clusterwide` service set to only one of them.
 
+### Proxmox Backup Server
+
+Add `--product pbs` to check a Proxmox Backup Server:
+
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m memory
+OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
+```
+
+These modes are available: `cpu`, `disk-health`, `io-wait`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
+
+The default port is 8007 and `--node` is not needed. `--product pbs --help` lists all options.
+
 ### CLI Usage
 
 ```
-usage: check_pve.py [-h] [--version] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER] [-p API_PASSWORD |
-                    -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
+usage: check_pve.py [-h] [--version] [--product {pve,pbs}] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER]
+                    [-p API_PASSWORD | -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
                     [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,qdevice,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
                     [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
@@ -182,16 +206,18 @@ usage: check_pve.py [-h] [--version] [-e API_ENDPOINT] [--api-port API_PORT] [-u
                     [-w THRESHOLD_WARNING] [-c THRESHOLD_CRITICAL] [-M] [-V MIN_VERSION]
                     [--unit {GB,MB,KB,GiB,MiB,KiB,B}]
 
-Check command for PVE hosts via API
+Check command for Proxmox VE via API
 
 options:
   -h, --help            show this help message and exit
   --version             Show version of check command
+  --product {pve,pbs}   Proxmox VE (pve, default) or Proxmox Backup Server (pbs). The available modes and options
+                        depend on it, see --product pbs --help
 
 API Options:
   -e, -H, --api-endpoint API_ENDPOINT
                         PVE api endpoint hostname or IP address (no additional data like paths)
-  --api-port API_PORT   PVE api endpoint port
+  --api-port API_PORT   PVE api endpoint port (default: 8006)
   -u, --username API_USER
                         PVE api user (e.g. icinga2@pve or icinga2@pam, depending on which backend you have chosen
                         in proxmox)
