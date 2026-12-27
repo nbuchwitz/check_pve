@@ -256,6 +256,48 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="full storage",
         ),
         pytest.param(
+            "-m storage -n n1 -w 80 -c usage:90,usage_nfs:97 --ignore-storage usb",
+            {
+                "nodes/n1/storage": [
+                    {"storage": "local", "active": 1, "used": 10 * GIB, "total": 100 * GIB},
+                    {"storage": "nfs", "active": 1, "used": 95 * GIB, "total": 100 * GIB},
+                    {"storage": "iscsi", "active": 1, "used": 0, "total": 0},
+                    {"storage": "usb", "active": 0},
+                    {"storage": "old", "active": 0, "enabled": 0},
+                ]
+            },
+            1,
+            "1 of 3 storages have problems:\n- local: 10.0 % used\n"
+            "- nfs: 95.0 % used (WARNING)\n- iscsi: available|usage_local=10.0%;80.0;90.0;",
+            id="all storages",
+        ),
+        pytest.param(
+            "-m storage -n n1",
+            {
+                "nodes/n1/storage": [
+                    {"storage": "local", "active": 1, "used": 10 * GIB, "total": 100 * GIB},
+                    {"storage": "nfs", "active": 0},
+                ]
+            },
+            2,
+            "- nfs: inactive (CRITICAL)",
+            id="one of all storages inactive",
+        ),
+        pytest.param(
+            "-m storage -n n1",
+            {"nodes/n1/storage": []},
+            3,
+            "No storages found on node 'n1'",
+            id="no storages",
+        ),
+        pytest.param(
+            "-m storage -n n1 --ignore-storage local",
+            {"nodes/n1/storage": [{"storage": "local", "active": 1, "used": 1, "total": 2}]},
+            3,
+            "All storages on node 'n1' are disabled or ignored",
+            id="all storages ignored",
+        ),
+        pytest.param(
             "-m zfs-fragmentation -n n1 -c fragmentation_rpool:50",
             {"nodes/n1/disks/zfs": [{"name": "rpool", "frag": 70}, {"name": "tank", "frag": 70}]},
             2,
