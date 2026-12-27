@@ -25,6 +25,7 @@
 
 """Proxmox VE monitoring check command for various monitoring systems like Icinga and others."""
 
+import math
 import os
 import re
 import sys
@@ -2144,19 +2145,30 @@ class CheckPVE:
         self.perfdata.append(f"{name}={value}{unit};{thresholds};0;{max_value}")
 
 
+def _finite_limit(value: str, item: Optional[str] = None) -> float:
+    try:
+        limit = float(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"Invalid threshold format: {item or value}") from e
+    if not math.isfinite(limit):
+        raise argparse.ArgumentTypeError(f"Threshold must be finite: {value}")
+    return limit
+
+
 def threshold_type(arg: str) -> Dict[Optional[str], float]:
     """Get the limits by metric name, which is None for a value without a name."""
-    try:
-        return {None: float(arg)}
-    except ValueError:
-        pass
+    if ":" not in arg:
+        return {None: _finite_limit(arg)}
 
     thresholds = {}
-    for t in arg.split(","):
-        m = re.fullmatch(r"([\w.-]+):([0-9.]+)", t.strip())
-        if not m:
-            raise argparse.ArgumentTypeError(f"Invalid threshold format: {t}")
-        thresholds[m.group(1)] = float(m.group(2))
+    for item in arg.split(","):
+        match = re.fullmatch(r"([\w.-]+):([0-9.]+)", item.strip())
+        if not match:
+            raise argparse.ArgumentTypeError(f"Invalid threshold format: {item}")
+        name, raw = match.groups()
+        if name in thresholds:
+            raise argparse.ArgumentTypeError(f"Duplicate threshold: {name}")
+        thresholds[name] = _finite_limit(raw, item)
 
     return thresholds
 
@@ -2277,6 +2289,12 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
         ignored = options.ignore_storages
     elif options.product == "pbs" and mode.name in ("datastore", "jobs", "backup", "backup-age"):
         ignored = options.ignore_datastores
+    if (
+        mode.name in ("vm", "vm-status", "snapshot-age")
+        and options.name
+        and options.vmid is not None
+    ):
+        p.error("--name and --vmid are mutually exclusive")
     if mode.name in ("vm", "vm-status") and options.vmid in options.ignore_vmids:
         p.error(f"Guest {options.vmid} can not be selected with --vmid and ignored")
     if options.name in ignored:
@@ -2288,7 +2306,9 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
         if not mode.get_metric(name):
             available = ", ".join(metric.name for metric in mode.metrics) or "none"
             p.error(f"--mode {options.mode} has no threshold '{name}' (available: {available})")
-    if "delta" in options.threshold_warning:
+    if "delta" in options.threshold_warning or (
+        mode.name == "backup" and options.threshold_warning
+    ):
         p.error("The time frame (delta) can only be set with --critical")
 
     for name in (*named, *(metric.name for metric in mode.metrics)):
