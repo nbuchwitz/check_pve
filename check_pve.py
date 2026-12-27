@@ -40,8 +40,8 @@ try:
     from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 except ImportError as e:
-    print(f"Missing python module: {str(e)}")
-    sys.exit(255)
+    print(f"UNKNOWN - Missing python module: {str(e)}")
+    sys.exit(3)
 
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
