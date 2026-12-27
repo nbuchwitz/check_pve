@@ -555,10 +555,9 @@ class CheckPVE:
             self.check_message = message
             self.check_result = CheckState.WARNING
         elif not data:
-            self.check_message = (
-                f"No replication jobs found on {self.options.node} "
-                "(requires the 'VM.Audit' permission)"
-            )
+            self.check_message = f"No replication jobs found on {self.options.node}"
+            if not self._has_privilege("/vms", "VM.Audit"):
+                self.check_message += " (requires the 'VM.Audit' permission)"
             self.check_result = CheckState.OK
         else:
             self.check_message = f"No failed replication jobs on {self.options.node}"
@@ -845,6 +844,15 @@ class CheckPVE:
             if message:
                 self.check_message += f"\n- {message}"
 
+    def _get_bridge_hint(self, ifaces: List[Dict]) -> str:
+        # The API omits bridges without permission
+        if any(iface.get("type") in ("bridge", "OVSBridge") for iface in ifaces):
+            return ""
+        if self._has_privilege("/sdn/zones/localnetwork", "SDN.Audit", "SDN.Use"):
+            return ""
+
+        return "\nBridges can not be checked without the 'SDN.Audit' permission"
+
     @staticmethod
     def _get_bond_members(iface: Dict) -> List[str]:
         return (iface.get("slaves") or iface.get("ovs_bonds") or "").split()
@@ -861,11 +869,6 @@ class CheckPVE:
             self.check_result = CheckState.UNKNOWN
             self.check_message = "Could not fetch network interface data from API"
             return
-
-        # The API omits bridges without permission
-        permission_hint = ""
-        if not any(iface.get("type") in ("bridge", "OVSBridge") for iface in data):
-            permission_hint = "\nNo bridges found. Check if the role has the 'SDN.Audit' permission"
 
         # Interfaces used by a bond are covered by the state of the bond
         bond_members = set()
@@ -948,7 +951,7 @@ class CheckPVE:
             self.check_result = CheckState.UNKNOWN
             self.check_message = (
                 f"Network interface '{name}' not found on node '{self.options.node}'"
-                f"{permission_hint}"
+                f"{self._get_bridge_hint(data)}"
             )
             return
 
@@ -987,7 +990,7 @@ class CheckPVE:
                 )
 
         if name is None:
-            self.check_message += permission_hint
+            self.check_message += self._get_bridge_hint(data)
 
     @staticmethod
     def _is_task_failed(status: str) -> bool:
@@ -1472,11 +1475,9 @@ class CheckPVE:
         data = self.request(url, params={"type": "vm"})
 
         # The API omits guests without permission
-        if not data:
+        if not data and not self._has_privilege("/vms", "VM.Audit"):
             self.check_result = CheckState.UNKNOWN
-            self.check_message = (
-                "No VM or LXC found. Check if the role has the 'VM.Audit' permission"
-            )
+            self.check_message = "No VM or LXC found. The 'VM.Audit' permission is missing"
             return
 
         warnings = []
