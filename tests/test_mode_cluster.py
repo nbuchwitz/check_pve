@@ -1,3 +1,5 @@
+"""Cluster membership and quorum."""
+
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -6,7 +8,8 @@ import shlex
 from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
-def test_arguments(pve_instance: CheckPVE) -> None:
+def test_arguments() -> None:
+    """Allow cluster checks without a node."""
     cli_args = "-e endpoint -u user -p password -m cluster"
 
     args = parse_args(shlex.split(cli_args))

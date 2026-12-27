@@ -13,6 +13,8 @@ lint.select = [
 ]
 lint.ignore = [
     "D107",   # undocumented-public-init
+    "D203",   # conflicts with D211
+    "D213",   # conflicts with D212
 ]
 
 [tool.ruff.lint.mccabe]

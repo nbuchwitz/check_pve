@@ -1,3 +1,5 @@
+"""Memory usage and performance data."""
+
 from typing import Dict, List
 from unittest.mock import MagicMock, patch
 import shlex

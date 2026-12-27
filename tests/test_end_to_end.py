@@ -77,7 +77,7 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
     }
 
 
-def guest(vmid: int, name: str, mem: int = 10, **values: Any) -> Dict[str, Any]:
+def guest(vmid: int, name: str, mem: int = 10, **values: object) -> Dict[str, Any]:
     """Get a guest as listed in cluster/resources."""
     return {
         "type": "qemu",
@@ -119,7 +119,7 @@ def run(
 ) -> Tuple[int, str]:
     """Run the plugin against a fake API and return exit code and output."""
 
-    def fake_get(url: str, **kwargs: Any) -> MagicMock:
+    def fake_get(url: str, params: Optional[Dict] = None, **kwargs: object) -> MagicMock:
         if timeouts is not None:
             timeouts.append(kwargs["timeout"])
         path = url.split("/api2/json/")[1]
@@ -130,7 +130,7 @@ def run(
             return MagicMock(ok=True, json=lambda: json.loads(data))
         if isinstance(data, int):
             return MagicMock(ok=False, status_code=data, reason="error")
-        params = kwargs.get("params") or {}
+        params = params or {}
         if path == "cluster/resources" and params.get("type") == "vm":
             data = [item for item in data if item.get("type") != "node"]
         if "since" in params:
@@ -308,7 +308,8 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
             id="storage selected and ignored",
         ),
         pytest.param(
-            "-m vm -n n1 -w memory:80 -c memory:90,memory_104:98 --ignore-vmid 105 --ignore-pools lab",
+            "-m vm -n n1 -w memory:80 -c memory:90,memory_104:98 "
+            "--ignore-vmid 105 --ignore-pools lab",
             {
                 "cluster/resources": [
                     guest(101, "web", mem=85),
@@ -1453,7 +1454,8 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
                 ],
             },
             0,
-            "1 last backups checked, the oldest is ds1:vm/100 (1.0 days)\nNo finished backup yet: ds1:ct/101",
+            "1 last backups checked, the oldest is ds1:vm/100 (1.0 days)\n"
+            "No finished backup yet: ds1:ct/101",
             id="backup group without snapshots",
         ),
         pytest.param(
@@ -1463,7 +1465,8 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
                 "admin/datastore/ds1/groups": [{**GROUP_100, "ns": "", "files": []}],
             },
             2,
-            "1 of 1 last backups are too old:\n- ds1:vm/100: started 1.0 days ago, not finished (CRITICAL)|",
+            "1 of 1 last backups are too old:\n"
+            "- ds1:vm/100: started 1.0 days ago, not finished (CRITICAL)|",
             id="unfinished first backup for too long",
         ),
         pytest.param(

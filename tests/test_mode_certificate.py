@@ -1,3 +1,5 @@
+"""Certificate selection and expiry."""
+
 from typing import Dict, List
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone, timedelta
@@ -8,7 +10,8 @@ import pytest
 from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
-def test_arguments(pve_instance: CheckPVE) -> None:
+def test_arguments() -> None:
+    """Allow a node filter and custom expiry limits."""
     cli_args = "-e endpoint -u user -p password -m certificate"
 
     args = parse_args(shlex.split(cli_args))
@@ -22,7 +25,8 @@ def test_arguments(pve_instance: CheckPVE) -> None:
 
 
 @pytest.mark.parametrize(
-    "cluster_resources, cert_data, node_filter, warning_days, critical_days, expected_state, expected_message_part",
+    "cluster_resources, cert_data, node_filter, warning_days, critical_days, "
+    "expected_state, expected_message_part",
     [
         (
             # All certificates valid (90 days left)
@@ -208,10 +212,9 @@ def test_check_certificate(
 ) -> None:
     """Test check_certificate with various scenarios."""
 
-    def request_side_effect(url, **kwargs):
+    def request_side_effect(url: str, **kwargs: object) -> List[Dict]:
         if "cluster/resources" in url:
             return cluster_resources
-        # Extract node name from URL
         for node_name in cert_data:
             if f"nodes/{node_name}/certificates" in url:
                 return cert_data[node_name]
@@ -244,7 +247,7 @@ def test_check_certificate_default_thresholds(
         }
     ]
 
-    def request_side_effect(url, **kwargs):
+    def request_side_effect(url: str, **kwargs: object) -> List[Dict]:
         if "cluster/resources" in url:
             return cluster_resources
         elif "nodes/node1/certificates" in url:

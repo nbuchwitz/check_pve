@@ -1,3 +1,5 @@
+"""Minimum version checks."""
+
 from typing import Dict, Optional
 from unittest.mock import MagicMock, patch
 import shlex
@@ -7,7 +9,8 @@ import pytest
 from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
-def test_arguments(pve_instance: CheckPVE) -> None:
+def test_arguments() -> None:
+    """Accept both spellings of the minimum version option."""
     cli_args = "-e endpoint -u user -p password -m version"
 
     args = parse_args(shlex.split(cli_args))
