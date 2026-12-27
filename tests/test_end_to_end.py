@@ -445,6 +445,20 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "not running",
             id="qdevice service not running",
         ),
+        pytest.param(
+            "-m network-status -n n1",
+            {
+                "nodes/n1/network": [
+                    {"iface": "bond0", "type": "bond", "slaves": "eno1 eno2"},
+                    {"iface": "eno1", "type": "eth", "active": 1},
+                    {"iface": "eno2", "type": "eth", "active": 1},
+                    {"iface": "vmbr0", "type": "bridge", "active": 1},
+                ]
+            },
+            2,
+            "'bond0' is down",
+            id="inactive bond with active members",
+        ),
     ],
 )
 def test_exit_code_and_output(
