@@ -810,6 +810,10 @@ class CheckPVE:
             if message:
                 self.check_message += f"\n- {message}"
 
+    @staticmethod
+    def _get_bond_members(iface: Dict) -> List[str]:
+        return (iface.get("slaves") or iface.get("ovs_bonds") or "").split()
+
     def check_network_status(self, name: Optional[str] = None) -> None:
         """Check network interface status and bond health."""
         url = self.get_url(f"nodes/{self.options.node}/network")
@@ -824,8 +828,8 @@ class CheckPVE:
         bond_members = set()
         used_ports = set()
         for iface in data:
-            bond_members.update((iface.get("slaves") or "").split())
-            for key in ("bridge_ports", "ovs_ports", "ovs_bonds"):
+            bond_members.update(self._get_bond_members(iface))
+            for key in ("bridge_ports", "ovs_ports"):
                 used_ports.update((iface.get(key) or "").split())
 
         interfaces_down = []
@@ -852,9 +856,9 @@ class CheckPVE:
             is_active = iface.get("active", 0)
 
             # Check bond status
-            if iface_type == "bond":
+            if iface_type in ("bond", "OVSBond"):
                 bond_mode = iface.get("bond_mode", "")
-                slaves = iface.get("slaves", "").split() if iface.get("slaves") else []
+                slaves = self._get_bond_members(iface)
                 bond_primary = iface.get("bond-primary", "")
 
                 # Count active slaves by checking if interfaces exist in data
@@ -885,7 +889,7 @@ class CheckPVE:
                     )
 
             # Check if bridge/vlan/regular interface is down
-            elif iface_type in ("bridge", "vlan", "eth", "unknown") and not is_active:
+            elif iface_type in ("bridge", "OVSBridge", "vlan", "eth", "unknown") and not is_active:
                 is_unused = (
                     iface_type in ("eth", "unknown")
                     and not iface.get("autostart", 0)

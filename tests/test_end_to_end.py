@@ -334,6 +334,26 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "1 of 1 disks have unknown health status",
             id="disk without health status",
         ),
+        pytest.param(
+            "-m network-status -n n1",
+            {"nodes/n1/network": [{"iface": "vmbr0", "type": "OVSBridge"}]},
+            2,
+            "'vmbr0' is down",
+            id="ovs bridge is down",
+        ),
+        pytest.param(
+            "-m network-status -n n1",
+            {
+                "nodes/n1/network": [
+                    {"iface": "bond0", "type": "OVSBond", "ovs_bonds": "eno1 eno2"},
+                    {"iface": "eno1", "type": "eth", "active": 1},
+                    {"iface": "eno2", "type": "eth"},
+                ]
+            },
+            1,
+            "'bond0' degraded: 1/2",
+            id="degraded ovs bond",
+        ),
     ],
 )
 def test_exit_code_and_output(
