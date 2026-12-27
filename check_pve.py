@@ -823,13 +823,14 @@ class CheckPVE:
             return
 
         product, due_date = data["productname"], data["nextduedate"]
-        days_left = (datetime.strptime(due_date, "%Y-%m-%d") - datetime.today()).days
+        days_left = (datetime.strptime(due_date, "%Y-%m-%d").date() - datetime.today().date()).days
         state = self.get_thresholds("days_left").get_state(days_left)
         self.raise_result(state)
         if state == CheckState.OK:
             self.check_message = f"{product} is valid until {due_date}"
         else:
-            self.check_message = f"{product} will expire in {days_left} days ({due_date})"
+            unit = "day" if days_left == 1 else "days"
+            self.check_message = f"{product} will expire in {days_left} {unit} ({due_date})"
 
     @check_mode("updates", products=(PVE, PBS), metrics=(Metric("updates"),))
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
