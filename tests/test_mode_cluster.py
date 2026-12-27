@@ -35,7 +35,7 @@ def test_check_cluster_status(
     pve_instance.check_cluster_status()
 
     if expected_state == CheckState.OK:
-        expected_message = f"Cluster '{mock_response[0]['name']}' is healthy'"
+        expected_message = f"Cluster '{mock_response[0]['name']}' is healthy"
     elif expected_state == CheckState.CRITICAL:
         expected_message = "Cluster is unhealthy - no quorum"
     else:
