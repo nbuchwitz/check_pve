@@ -223,6 +223,8 @@ Assign `Proxmox` to each PVE host and `Proxmox-Clusterwide` to one host per clus
 
 For PBS, use `Proxmox-Backup-Server`. Without Director, set `vars.pve_product = "pbs"` on the host as in `service.conf`. Icinga only needs `check_pve.py`.
 
+Set `pve_thresholds_mb` to true to use `pve_unit` (default `MiB`) for memory and storage limits. The old spelling `pve_tresholds_mb` still works.
+
 ### CLI Usage
 
 #### Proxmox VE
@@ -288,7 +290,7 @@ Check Options:
                         Warning threshold for check value. Multiple thresholds with name:value,name:value
   -c, --critical THRESHOLD_CRITICAL
                         Critical threshold for check value. Multiple thresholds with name:value,name:value
-  -M                    Values are shown in the unit which is set with --unit (if available). Thresholds are also
+  -M, --absolute        Values are shown in the unit which is set with --unit (if available). Thresholds are also
                         treated in this unit
   -V, --min-version MIN_VERSION
                         The minimum PVE version to check for. Any version lower than this will return CRITICAL.

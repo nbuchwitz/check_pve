@@ -2483,6 +2483,7 @@ def parse_args(
     )
     check_opts.add_argument(
         "-M",
+        "--absolute",
         dest="values_mb",
         action="store_true",
         default=False,

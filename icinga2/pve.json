@@ -2,6 +2,11 @@
     "Command": {
         "pve": {
             "arguments": {
+                "--absolute": {
+                    "description": "Use the configured unit for values and thresholds (default: MiB)",
+                    "set_if": "$pve_thresholds_mb$",
+                    "set_if_format": "string"
+                },
                 "--api-port": {
                     "description": "Port of the PVE API (default: 8006, or 8007 for pbs)",
                     "value": "$pve_api_port$"
@@ -75,7 +80,7 @@
                     "value": "$pve_vmid$"
                 },
                 "-M": {
-                    "description": "Unit of tresholds and values is MB",
+                    "description": "Legacy spelling of pve_thresholds_mb",
                     "set_if": "$pve_tresholds_mb$",
                     "set_if_format": "string"
                 },
@@ -89,7 +94,7 @@
                     "value": "$pve_min_version$"
                 },
                 "-c": {
-                    "description": "Critical treshold",
+                    "description": "Critical threshold",
                     "value": "$pve_critical$"
                 },
                 "-e": {
@@ -125,7 +130,7 @@
                     "value": "$pve_user$"
                 },
                 "-w": {
-                    "description": "Warning treshold",
+                    "description": "Warning threshold",
                     "value": "$pve_warning$"
                 }
             },
@@ -219,6 +224,11 @@
                 },
                 {
                     "datafield_id": 21,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 30,
                     "is_required": "n",
                     "var_filter": null
                 },
@@ -1103,7 +1113,7 @@
             "uuid": "7e34e0a3-ce25-46eb-b57d-be8dfeb1c72c",
             "varname": "pve_critical",
             "caption": "PVE: Critical Threshold",
-            "description": "Critical treshold",
+            "description": "Critical threshold",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {
@@ -1239,7 +1249,7 @@
             "uuid": "0953b097-74d9-4eda-9f1b-e7a408d36205",
             "varname": "pve_warning",
             "caption": "PVE: Warning Threshold",
-            "description": "Warning treshold",
+            "description": "Warning threshold",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {},
@@ -1258,8 +1268,8 @@
         "16": {
             "uuid": "e1abb34e-bc1e-4c05-b960-9e8fa2c36222",
             "varname": "pve_tresholds_mb",
-            "caption": "PVE: Thresholds in MB?",
-            "description": "Unit of tresholds and values is MB",
+            "caption": "PVE: Absolute thresholds (legacy)",
+            "description": "Legacy spelling of pve_thresholds_mb",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
             "format": null,
             "settings": {},
@@ -1393,6 +1403,16 @@
             "caption": "PVE: Ignore Storages",
             "description": "Ignore storages if all storages of a node are checked",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "30": {
+            "uuid": "cc8f85f9-1bb2-4f3c-8a06-be47c668b269",
+            "varname": "pve_thresholds_mb",
+            "caption": "PVE: Absolute thresholds",
+            "description": "Use the configured unit for values and thresholds (default: MiB)",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
             "format": null,
             "settings": {},
             "category": null

@@ -2044,3 +2044,21 @@ def test_node_backup_schedule(
     assert code == expected
     assert message in output
     assert "101" not in output
+
+
+@pytest.mark.parametrize(
+    "flag, variable", [("-M", "pve_tresholds_mb"), ("--absolute", "pve_thresholds_mb")]
+)
+def test_icinga_absolute_limits(flag: str, variable: str, capsys: pytest.CaptureFixture) -> None:
+    """Both Icinga variable spellings must select the same units."""
+    directory = Path(__file__).parent.parent / "icinga2"
+    basket = json.loads((directory / "pve.json").read_text())
+    command = basket["Command"]["pve"]
+    fields = {basket["Datafield"][str(f["datafield_id"])]["varname"] for f in command["fields"]}
+    assert variable in fields
+    assert command["arguments"][flag]["set_if"] == f"${variable}$"
+    config = (directory / "command.conf").read_text()
+    assert re.search(rf'"{flag}" = {{\s+set_if = "\${variable}\$"', config)
+    code, output = run(f"-m memory -n n1 {flag} -w 3000", HALF_USED_MEMORY, capsys)
+    assert code == 1
+    assert "4096.0 MiB" in output
