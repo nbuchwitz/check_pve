@@ -425,19 +425,25 @@ OK - All network interfaces on node 'node1' are healthy
 Check cluster-wide task queue:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue
-OK - Cluster: 2 tasks running (1 backup, 1 qmigrate)|running_tasks=2;; failed_tasks=0;;
+OK - Cluster: 2 tasks running (1 backup, 1 qmigrate)|running_tasks=2;; failed_tasks=0;0;
 ```
 
 Check task queue for specific node:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -n node1
-OK - Node 'node1': 1 tasks running (1 backup)|running_tasks=1;; failed_tasks=0;;
+OK - Node 'node1': 1 tasks running (1 backup)|running_tasks=1;; failed_tasks=0;0;
 ```
 
-With thresholds for running tasks:
+By default, a single failed task results in WARNING. Set limits for running and failed tasks with `-w` and `-c`:
 ```
-./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -w running:5 -c running:10
-WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_tasks=6;5.0;10.0 failed_tasks=0;;
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -w running_tasks:5,failed_tasks:3 -c running_tasks:10,failed_tasks:5
+WARNING - Cluster: 6 tasks running (3 backup, 2 qmigrate, 1 qmrestore)|running_tasks=6;5.0;10.0 failed_tasks=0;3.0;5.0
+```
+
+Only check tasks started within the last hour:
+```
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m task-queue -c delta:3600
+OK - Cluster: 0 tasks running within the last 3600.0s|running_tasks=0;; failed_tasks=0;0;
 ```
 
 **Check SSL certificates**

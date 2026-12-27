@@ -900,17 +900,12 @@ class CheckPVE:
         url = self.get_url("cluster/tasks")
         tasks = self.request(url)
 
-        if not tasks:
-            self.check_result = CheckState.UNKNOWN
-            self.check_message = "Could not fetch task queue data from API"
-            return
-
         # Filter by node if specified
         if self.options.node is not None:
             tasks = [t for t in tasks if t.get("node") == self.options.node]
 
-        # Filter by time window if critical threshold is set
-        delta = self.threshold_critical("delta")
+        # Filter by time window if set
+        delta = self.threshold_critical("delta", use_default=False)
         if delta is not None:
             now = datetime.now(timezone.utc).timestamp()
             tasks = [t for t in tasks if not delta.check(now - t.get("starttime", now))]
@@ -925,10 +920,6 @@ class CheckPVE:
         for task in running_tasks:
             task_type = task.get("type", "unknown")
             task_types[task_type] = task_types.get(task_type, 0) + 1
-
-        # Check against thresholds
-        warning_threshold = self.threshold_warning("running")
-        critical_threshold = self.threshold_critical("running")
 
         running_count = len(running_tasks)
         failed_count = len(failed_tasks)
@@ -957,19 +948,31 @@ class CheckPVE:
         if delta is not None:
             self.check_message += f" within the last {delta.value}s"
 
-        # Determine check result
-        if failed_count > 0:
-            self.check_result = CheckState.WARNING
-        elif critical_threshold is not None and critical_threshold.check(running_count):
-            self.check_result = CheckState.CRITICAL
-        elif warning_threshold is not None and warning_threshold.check(running_count):
-            self.check_result = CheckState.WARNING
-        else:
-            self.check_result = CheckState.OK
+        # "running" is the short form of "running_tasks"
+        running_warning = self.threshold_warning("running", use_default=False)
+        running_critical = self.threshold_critical("running", use_default=False)
+        if running_warning is None:
+            running_warning = self.threshold_warning("running_tasks")
+        if running_critical is None:
+            running_critical = self.threshold_critical("running_tasks")
 
-        # Add performance data
-        self.add_perfdata("running_tasks", running_count)
-        self.add_perfdata("failed_tasks", failed_count)
+        failed_warning = self.threshold_warning("failed_tasks")
+        failed_critical = self.threshold_critical("failed_tasks")
+        if failed_warning is None and failed_critical is None:
+            failed_warning = CheckThreshold(0)
+
+        self.check_result = CheckState.OK
+        for name, count, warning, critical in (
+            ("running_tasks", running_count, running_warning, running_critical),
+            ("failed_tasks", failed_count, failed_warning, failed_critical),
+        ):
+            if critical is not None and critical.check(count):
+                self.check_result = CheckState.CRITICAL
+            elif warning is not None and warning.check(count):
+                if self.check_result != CheckState.CRITICAL:
+                    self.check_result = CheckState.WARNING
+
+            self.add_perfdata(name, count, unit="", warning=warning, critical=critical)
 
     def check_certificate(self) -> None:
         """Check SSL certificate expiration for cluster nodes."""
