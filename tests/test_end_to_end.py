@@ -91,6 +91,13 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             id="offline storage",
         ),
         pytest.param(
+            "-m zfs-fragmentation -n n1 -c fragmentation_rpool:50",
+            {"nodes/n1/disks/zfs": [{"name": "rpool", "frag": 70}, {"name": "tank", "frag": 70}]},
+            2,
+            "1 of 2 ZFS pools",
+            id="threshold for one zfs pool",
+        ),
+        pytest.param(
             "-m snapshot-age --name db -c 10",
             {
                 "cluster/resources": [VM, {**VM, "name": "db", "vmid": 101}],
