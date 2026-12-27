@@ -552,11 +552,17 @@ class CheckPVE:
 
     @staticmethod
     def _is_service_failed(service: Dict[str, str]) -> bool:
-        # "success" is a finished oneshot service
+        active_state = service.get("active-state", "active")
+
+        # "success" and "exited" are finished oneshot services
         if service["state"] in ("running", "success"):
             return False
+        if service["state"] == "exited" and active_state == "active":
+            return False
 
-        if service.get("active-state", "active") in ("active", "failed"):
+        if active_state in ("reloading", "refreshing"):
+            return False
+        if active_state in ("active", "failed"):
             return True
 
         # Enabled, but not started on nodes without a cluster
