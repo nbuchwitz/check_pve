@@ -1,6 +1,7 @@
 FROM python:3
 
 ADD check_pve.py /
+ADD check_pbs.py /
 ADD requirements.txt /
 RUN apt-get update
 RUN apt install -y python3 python3-requests python3-packaging

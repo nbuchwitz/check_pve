@@ -269,6 +269,8 @@ class ArgumentParser(argparse.ArgumentParser):
 class CheckPVE:
     """Check command for Proxmox VE and Proxmox Backup Server."""
 
+    # Changed by check_pbs.py
+    default_product = "pve"
     product = PVE
     VERSION = "2.0.0"
     API_URL = "https://{hostname}:{port}/api2/json/{command}"
@@ -2205,7 +2207,7 @@ class CheckPVE:
         """
         # The product decides which modes and options are available
         product_parser = ArgumentParser(add_help=False)
-        product_parser.add_argument("--product", default="pve")
+        product_parser.add_argument("--product", default=self.default_product)
         product_args = product_parser.parse_known_args(argv)[0]
         self.product = PRODUCTS.get(product_args.product, PVE)
         short = self.product.short
@@ -2220,9 +2222,9 @@ class CheckPVE:
         p.add_argument(
             "--product",
             choices=PRODUCTS,
-            default="pve",
-            help="Proxmox VE (pve, default) or Proxmox Backup Server (pbs). The available modes "
-            "and options depend on it, see --product pbs --help",
+            default=self.default_product,
+            help="Proxmox VE (pve) or Proxmox Backup Server (pbs). The available modes and options "
+            "depend on it, see --product pbs --help (default: %(default)s)",
         )
 
         api_opts = p.add_argument_group("API Options")
