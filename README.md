@@ -175,7 +175,7 @@ The service sets are split into two parts - one for cluster wide checks (e.g., `
 ```
 usage: check_pve.py [-h] [--version] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER] [-p API_PASSWORD |
                     -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
-                    [-m {cluster,version,cpu,memory,swap,storage,io_wait,io-wait,updates,services,subscription,vm,vm_status,vm-status,replication,disk-health,ceph-health,zfs-health,zfs-fragmentation,backup,snapshot-age,network-status,task-queue,certificate}]
+                    [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
                     [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
                     [--ignore-pools NAME] [--ignore-interface NAME] [--ignore-no-backup]
@@ -206,11 +206,11 @@ API Options:
   -k, --insecure        Don't verify HTTPS certificate
 
 Check Options:
-  -m, --mode {cluster,version,cpu,memory,swap,storage,io_wait,io-wait,updates,services,subscription,vm,vm_status,vm-status,replication,disk-health,ceph-health,zfs-health,zfs-fragmentation,backup,snapshot-age,network-status,task-queue,certificate}
+  -m, --mode {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}
                         Mode to use.
   --check-setup         Test connection, login and privileges of the API user and exit
-  -n, --node NODE       Node to check (optional for cluster, version, vm, vm-status, ceph-health, backup,
-                        snapshot-age, task-queue and certificate)
+  -n, --node NODE       Node to check (optional for backup, ceph-health, certificate, cluster, snapshot-age,
+                        task-queue, version, vm, vm-status)
   --name NAME           Name of storage, vm, or container
   --vmid VMID           ID of virtual machine or container
   --expected-vm-status {running,stopped,paused}

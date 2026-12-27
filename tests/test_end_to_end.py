@@ -3,12 +3,13 @@
 import shlex
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from check_pve import CheckState, main
+from check_pve import CHECK_MODES, CheckState, main
 
 GIB = 2**30
 NOW = int(time.time())
@@ -500,3 +501,9 @@ def test_check_setup_failure(
     assert expected_output in output
     assert "is missing" not in output
     assert code == 1
+
+
+def test_readme_lists_all_modes() -> None:
+    """Check that the usage in the README is up to date."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    assert readme.count("{" + ",".join(sorted(CHECK_MODES)) + "}") == 2
