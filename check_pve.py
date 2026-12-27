@@ -478,84 +478,74 @@ class CheckPVE:
         self._check_guest(only_status=True)
 
     def _check_guest(self, only_status: bool = False) -> None:
-        idx = self.options.name or self.options.vmid
         expected_states = self.options.expected_vm_status or ["running"]
-        url = self.get_url(
-            "cluster/resources",
-        )
-        data = self.request(url, params={"type": "vm"})
-
-        found = False
-        for vm in data:
-            if idx in (vm.get("name", None), vm.get("vmid", None)):
-                # Missing if there is no status data, e.g. on an offline node
-                vm_name = vm.get("name", idx)
-                status_result = CheckState.OK
-
-                # Check if VM (default) or LXC
-                vm_type = "VM"
-                if vm["type"] == "lxc":
-                    vm_type = "LXC"
-
-                if vm["status"] not in expected_states:
-                    self.check_message = (
-                        f"{vm_type} '{vm_name}' is {vm['status']} "
-                        f"(expected: {' or '.join(expected_states)})"
-                    )
-                    if not self.options.ignore_vm_status:
-                        status_result = CheckState.CRITICAL
-                else:
-                    if self.options.node and self.options.node != vm["node"]:
-                        self.check_message = (
-                            f"{vm_type} '{vm_name}' is {vm['status']}, "
-                            f"but located on node '{vm['node']}' instead of '{self.options.node}'"
-                        )
-                        status_result = CheckState.WARNING
-                    else:
-                        self.check_message = (
-                            f"{vm_type} '{vm_name}' is {vm['status']} on node '{vm['node']}'"
-                        )
-
-                self.check_result = status_result
-
-                if vm["status"] == "running" and not only_status:
-                    cpu = round(vm["cpu"] * 100, 2)
-                    self.add_perfdata("cpu", cpu)
-
-                    if self.options.values_mb:
-                        memory = self.scale_value(vm["mem"])
-                        self.add_perfdata(
-                            "memory",
-                            memory,
-                            unit=self.options.unit,
-                            max=self.scale_value(vm["maxmem"]),
-                        )
-                        disk = self.scale_value(vm["disk"])
-                        self.add_perfdata(
-                            "disk",
-                            disk,
-                            unit=self.options.unit,
-                            max=self.scale_value(vm["maxdisk"]),
-                        )
-
-                    else:
-                        memory = self.get_value(vm["mem"], vm["maxmem"])
-                        self.add_perfdata("memory", memory)
-                        disk = self.get_value(vm["disk"], vm["maxdisk"])
-                        self.add_perfdata("disk", disk)
-
-                    self.check_thresholds(
-                        {"cpu": cpu, "memory": memory, "disk": disk}, message=self.check_message
-                    )
-                    # Thresholds must not hide a wrong status or node
-                    self.raise_result(status_result)
-
-                found = True
-                break
-
-        if not found:
-            self.check_message = f"VM or LXC '{idx}' not found"
+        guests = [guest for guest in self._get_guests() if self._is_guest_selected(guest)]
+        if not guests:
+            self.check_message = f"VM or LXC '{self.options.name or self.options.vmid}' not found"
             self.check_result = CheckState.WARNING
+            return
+
+        vm = guests[0]
+        status = vm["status"]
+        # The name is missing if there is no status data, e.g. on an offline node
+        name = vm.get("name", self.options.name or self.options.vmid)
+        guest = f"{'LXC' if vm['type'] == 'lxc' else 'VM'} '{name}' is {status}"
+
+        status_result = CheckState.OK
+        if status not in expected_states:
+            self.check_message = f"{guest} (expected: {' or '.join(expected_states)})"
+            if not self.options.ignore_vm_status:
+                status_result = CheckState.CRITICAL
+        elif self.options.node and self.options.node != vm["node"]:
+            self.check_message = (
+                f"{guest}, but located on node '{vm['node']}' instead of '{self.options.node}'"
+            )
+            status_result = CheckState.WARNING
+        else:
+            self.check_message = f"{guest} on node '{vm['node']}'"
+
+        self.check_result = status_result
+        if status == "running" and not only_status:
+            self._check_guest_usage(vm)
+            # Thresholds must not hide a wrong status or node
+            self.raise_result(status_result)
+
+    def _check_guest_usage(self, vm: Dict) -> None:
+        values = {"cpu": round(vm["cpu"] * 100, 2)}
+        self.add_perfdata("cpu", values["cpu"])
+
+        for metric, used, total in (
+            ("memory", vm["mem"], vm["maxmem"]),
+            ("disk", vm["disk"], vm["maxdisk"]),
+        ):
+            if self.options.values_mb:
+                values[metric] = self.scale_value(used)
+                self.add_perfdata(
+                    metric, values[metric], unit=self.options.unit, max=self.scale_value(total)
+                )
+            else:
+                values[metric] = self.get_value(used, total)
+                self.add_perfdata(metric, values[metric])
+
+        self.check_thresholds(values)
+
+    def _get_guests(self) -> List[Dict]:
+        """Get all virtual machines and containers of the cluster."""
+        return self.request(self.get_url("cluster/resources"), params={"type": "vm"})
+
+    def _is_guest_selected(self, guest: Dict) -> bool:
+        """Check if a guest is selected with --name or --vmid, or if none is given."""
+        idx = self.options.name or self.options.vmid
+        return not idx or idx in (guest.get("name"), guest.get("vmid"))
+
+    def _get_nodes(self) -> Dict[str, Optional[str]]:
+        """Get the names of all nodes of the cluster and their status."""
+        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
+        if resources is None:
+            self.output(CheckState.UNKNOWN, "Could not fetch cluster resources from API")
+            return {}
+
+        return {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
 
     @check_mode("disk-health", products=(PVE, PBS), lower_limits=True, metrics=("wearout_<disk>",))
     def check_disks(self) -> None:
@@ -738,48 +728,29 @@ class CheckPVE:
         url = self.get_url(f"nodes/{self.options.node}/subscription")
         data = self.request(url)
 
-        # 'status' is an enum, values are documented in Proxmox's API viewer:
         # https://pve.proxmox.com/pve-docs/api-viewer/#/nodes/{node}/subscription
-        if data["status"].lower() == "new":
-            self.check_result = CheckState.WARNING
-            self.check_message = "Subscription not yet checked"
-        elif data["status"].lower() == "notfound":
-            self.check_result = CheckState.WARNING
-            self.check_message = "No valid subscription found"
-        elif data["status"].lower() == "suspended":
-            self.check_result = CheckState.WARNING
-            self.check_message = "Subscription suspended"
-        elif data["status"].lower() == "expired":
-            self.check_result = CheckState.CRITICAL
-            self.check_message = "Subscription expired"
-        elif data["status"].lower() == "invalid":
-            self.check_result = CheckState.CRITICAL
-            self.check_message = "Subscription invalid"
-        elif data["status"].lower() == "active":
-            subscription_due_date = data["nextduedate"]
-            subscription_product_name = data["productname"]
-
-            date_expire = datetime.strptime(subscription_due_date, "%Y-%m-%d")
-            date_today = datetime.today()
-            delta = (date_expire - date_today).days
-
-            message = f"{subscription_product_name} is valid until {subscription_due_date}"
-            message_warning_critical = (
-                f"{subscription_product_name} will expire in {delta} days ({subscription_due_date})"
+        status = data["status"].lower()
+        inactive = {
+            "new": (CheckState.WARNING, "Subscription not yet checked"),
+            "notfound": (CheckState.WARNING, "No valid subscription found"),
+            "suspended": (CheckState.WARNING, "Subscription suspended"),
+            "expired": (CheckState.CRITICAL, "Subscription expired"),
+            "invalid": (CheckState.CRITICAL, "Subscription invalid"),
+        }
+        if status != "active":
+            unexpected = f"{self.product.short} API returned unexpected status '{data['status']}'"
+            self.check_result, self.check_message = inactive.get(
+                status, (CheckState.UNKNOWN, unexpected)
             )
+            return
 
-            self.check_thresholds(
-                delta,
-                message,
-                messageWarning=message_warning_critical,
-                messageCritical=message_warning_critical,
-                lowerValue=True,
-            )
+        product, due_date = data["productname"], data["nextduedate"]
+        days_left = (datetime.strptime(due_date, "%Y-%m-%d") - datetime.today()).days
+        self.check_thresholds({None: days_left}, lower=True)
+        if self.check_result == CheckState.OK:
+            self.check_message = f"{product} is valid until {due_date}"
         else:
-            self.check_result = CheckState.UNKNOWN
-            self.check_message = (
-                f"{self.product.short} API returned unexpected status '{data['status']}'"
-            )
+            self.check_message = f"{product} will expire in {days_left} days ({due_date})"
 
     @check_mode("updates", products=(PVE, PBS), metrics=("updates",))
     @requires_privilege("/nodes", "Sys.Modify", before="9.2.31")
@@ -798,7 +769,7 @@ class CheckPVE:
             self.check_message = "System up to date"
 
         if self.options.threshold_warning or self.options.threshold_critical:
-            self.check_thresholds({"updates": count}, self.check_message)
+            self.check_thresholds({"updates": count})
 
     @check_mode("cluster", needs_node=False)
     def check_cluster_status(self) -> None:
@@ -972,18 +943,12 @@ class CheckPVE:
             )
             return
 
-        if ceph_health["status"] == "HEALTH_OK":
-            self.check_result = CheckState.OK
-            self.check_message = "Ceph Cluster is healthy"
-        elif ceph_health["status"] == "HEALTH_WARN":
-            self.check_result = CheckState.WARNING
-            self.check_message = "Ceph Cluster is in warning state"
-        elif ceph_health["status"] == "HEALTH_ERR":
-            self.check_result = CheckState.CRITICAL
-            self.check_message = "Ceph Cluster is in critical state"
-        else:
-            self.check_result = CheckState.UNKNOWN
-            self.check_message = "Ceph Cluster is in unknown state"
+        self.check_result, state = {
+            "HEALTH_OK": (CheckState.OK, "healthy"),
+            "HEALTH_WARN": (CheckState.WARNING, "in warning state"),
+            "HEALTH_ERR": (CheckState.CRITICAL, "in critical state"),
+        }.get(ceph_health["status"], (CheckState.UNKNOWN, "in unknown state"))
+        self.check_message = f"Ceph Cluster is {state}"
 
         for check in ceph_health.get("checks", {}).values():
             message = check.get("summary", {}).get("message")
@@ -1418,8 +1383,7 @@ class CheckPVE:
 
     def _check_setup_nodes(self) -> bool:
         """Print the nodes of the cluster and return False if the given one is not available."""
-        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
-        nodes = {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
+        nodes = self._get_nodes()
         node_ok = not self.options.node or nodes.get(self.options.node) == "online"
         available = ", ".join(sorted(nodes))
         if node_ok:
@@ -1855,8 +1819,7 @@ class CheckPVE:
 
         cluster/tasks only contains the last 25 tasks of each node.
         """
-        resources = self.request(self.get_url("cluster/resources"), params={"type": "node"})
-        status = {r["node"]: r.get("status") for r in resources if r["type"] == "node"}
+        status = self._get_nodes()
         nodes = [self.options.node] if self.options.node else list(status)
         if not nodes:
             self.output(CheckState.UNKNOWN, "No nodes found in cluster")
@@ -1937,13 +1900,10 @@ class CheckPVE:
     def check_snapshot_age(self) -> None:
         """Check age of snapshots."""
         idx = self.options.name or self.options.vmid
-        url = self.get_url(
-            "cluster/resources",
-        )
-        data = self.request(url, params={"type": "vm"})
+        guests = self._get_guests()
 
         # The API omits guests without permission
-        if not data and not self._has_privilege("/vms", "VM.Audit"):
+        if not guests and not self._has_privilege("/vms", "VM.Audit"):
             self.check_result = CheckState.UNKNOWN
             self.check_message = "No VM or LXC found. The 'VM.Audit' permission is missing"
             return
@@ -1953,11 +1913,9 @@ class CheckPVE:
         unreachable_nodes = set()
         snapshots_exist = False
         found = False
-        for vm in data:
+        for vm in guests:
             vm_id, vm_name, node = vm["vmid"], vm.get("name"), vm["node"]
-            if idx and idx not in (vm_name, vm_id):
-                continue
-            if self.options.node not in (None, node):
+            if not self._is_guest_selected(vm) or self.options.node not in (None, node):
                 continue
 
             found = True
@@ -2045,32 +2003,15 @@ class CheckPVE:
         """Check io wait of Proxmox VE node."""
         self._check_node_status("wait", "IO wait is", metric="wait")
 
-    def check_thresholds(
-        self,
-        values: Union[Dict[str, Union[int, float]], Union[int, float]],
-        message: str,
-        **kwargs: Dict,
-    ) -> None:
-        """Check numeric value against threshold for given metric name."""
-        if not isinstance(values, dict):
-            values = {None: values}
-
+    def check_thresholds(self, values: Dict[Optional[str], float], lower: bool = False) -> None:
+        """Set the result by comparing the values with the thresholds of their metrics."""
         self.check_result = CheckState.OK
         for metric, value in values.items():
             self.raise_result(
                 self.get_state(
-                    value,
-                    self.threshold_warning(metric),
-                    self.threshold_critical(metric),
-                    lower=kwargs.get("lowerValue", False),
+                    value, self.threshold_warning(metric), self.threshold_critical(metric), lower
                 )
             )
-
-        if self.check_result == CheckState.CRITICAL:
-            message = kwargs.get("messageCritical", message)
-        elif self.check_result == CheckState.WARNING:
-            message = kwargs.get("messageWarning", message)
-        self.check_message = message
 
     @staticmethod
     def get_state(
