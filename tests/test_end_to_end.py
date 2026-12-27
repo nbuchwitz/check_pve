@@ -1484,11 +1484,65 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "-m zfs-health -n n1",
             {
                 "nodes/n1/disks/zfs": [{"name": "tank", "health": "ONLINE"}],
-                "nodes/n1/disks/zfs/tank": {"status": "Some features are not\nenabled."},
+                "nodes/n1/disks/zfs/tank": {
+                    "errors": "No known data errors",
+                    "status": "Some features are not\nenabled.",
+                },
             },
             0,
             "All ZFS pools are healthy\n- tank: Some features are not enabled.",
             id="zfs pool with status text",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [
+                    {"name": "rpool", "health": "ONLINE"},
+                    {"name": "tank", "health": "ONLINE"},
+                ],
+                "nodes/n1/disks/zfs/rpool": {"errors": "No known data errors"},
+                "nodes/n1/disks/zfs/tank": {
+                    "errors": "3 data errors, use '-v' for a list",
+                    "status": "One or more devices has experienced an error",
+                },
+            },
+            1,
+            "1 ZFS pools have data errors\n- tank: 3 data errors, use '-v' for a list\n"
+            "- tank: One or more devices has experienced an error",
+            id="online zfs pool with data errors",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "ONLINE"}],
+                "nodes/n1/disks/zfs/tank": 500,
+            },
+            3,
+            "All ZFS pools are online\nCould not check for data errors: tank",
+            id="online zfs pool without details",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1 --name tank",
+            {
+                "nodes/n1/disks/zfs": [
+                    {"name": "rpool", "health": "DEGRADED"},
+                    {"name": "tank", "health": "ONLINE"},
+                ],
+                "nodes/n1/disks/zfs/tank": {"status": "text"},
+            },
+            3,
+            "ZFS pool 'tank' is online\n- tank: text\nCould not check for data errors: tank",
+            id="selected zfs pool without information about errors",
+        ),
+        pytest.param(
+            "-m zfs-health -n n1",
+            {
+                "nodes/n1/disks/zfs": [{"name": "tank", "health": "DEGRADED"}],
+                "nodes/n1/disks/zfs/tank": [],
+            },
+            2,
+            "- tank (DEGRADED) is not healthy",
+            id="degraded zfs pool with invalid details",
         ),
         pytest.param(
             "-m zfs-health -n n1",
@@ -1547,7 +1601,7 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
                     {"name": "rpool", "health": "ONLINE"},
                     {"name": "tank", "health": "ONLINE"},
                 ],
-                "nodes/n1/disks/zfs/tank": {"status": "text"},
+                "nodes/n1/disks/zfs/tank": {"errors": "No known data errors", "status": "text"},
             },
             0,
             "ZFS pool 'tank' is healthy\n- tank: text",

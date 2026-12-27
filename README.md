@@ -492,6 +492,8 @@ OK - ZFS pool 'rpool' is healthy
 
 The status text is only informational and does not change the result.
 
+A pool which is not online is CRITICAL. An online pool with data errors is a WARNING.
+
 **Check ZFS pool fragmentation**
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m zfs-fragmentation -n pve -w 40 -c 60
