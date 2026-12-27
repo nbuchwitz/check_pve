@@ -192,6 +192,13 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="time frame as warning threshold",
         ),
         pytest.param(
+            "-m vm --vmid 100 --name ''",
+            {},
+            3,
+            "argument --name: must not be empty",
+            id="empty name",
+        ),
+        pytest.param(
             "-m task-queue -w running:10 -c running_tasks:5",
             {},
             3,
