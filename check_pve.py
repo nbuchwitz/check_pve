@@ -686,14 +686,15 @@ class CheckPVE:
         failed = []
         unknown = []
         worn = []
-        disks = self.api.get(f"nodes/{self.options.node}/disks/list")
-        for disk in disks:
+        checked = 0
+        for disk in self.api.get(f"nodes/{self.options.node}/disks/list"):
             name = disk["devpath"].replace("/dev/", "")
             serial = disk.get("serial", "") or ""
 
             if name.lower() in ignore_disks or (serial and serial.lower() in ignore_disks):
                 continue
 
+            checked += 1
             description = f"- {disk['devpath']} with serial '{serial}'"
             # PBS uses lowercase "status" values.
             health = disk.get("health") or disk.get("status", "unknown").upper()
@@ -716,7 +717,7 @@ class CheckPVE:
             ("have a low remaining lifetime", worn),
         ):
             if affected:
-                self.check_message += f"{len(affected)} of {len(disks)} disks {problem}:\n"
+                self.check_message += f"{len(affected)} of {checked} disks {problem}:\n"
                 self.check_message += "".join(f"{line}\n" for line in affected)
 
         if not (failed or unknown or worn):
