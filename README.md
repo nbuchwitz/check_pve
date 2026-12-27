@@ -134,6 +134,13 @@ proxmox-backup-manager acl update / Audit --auth-id 'monitoring@pbs'
 proxmox-backup-manager acl update / Audit --auth-id 'monitoring@pbs!monitoring'
 ```
 
+If you use sync jobs with a remote, also assign the role `RemoteAudit`. Without it, `jobs` cannot see them:
+
+```
+proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs'
+proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs!monitoring'
+```
+
 ### Test the setup
 
 Test the connection, the login and the privileges:
@@ -192,7 +199,7 @@ Add `--product pbs` to check a Proxmox Backup Server:
 OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 ```
 
-These modes are available: `cpu`, `datastore`, `disk-health`, `io-wait`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
+These modes are available: `backup`, `cpu`, `datastore`, `disk-health`, `io-wait`, `jobs`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
 
 The default port is 8007 and `--node` is not needed. `--product pbs --help` lists all options.
 
@@ -211,6 +218,27 @@ WARNING - 1 of 2 datastores have problems:
 For S3 datastores, only the usage of the local cache is shown and the limits do not apply.
 
 A datastore in maintenance mode is a WARNING, one which is not mounted is CRITICAL. Exclude removable datastores with `--ignore-datastore <NAME>`.
+
+**Check jobs**
+
+Check the last run of all garbage collection, prune, verify and sync jobs:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m jobs
+CRITICAL - The last run of 1 of 4 jobs failed:
+- Verify (store1, v-1cd58ab4-526e): verification failed - please check the log for details|failed_jobs=1;;;0;4
+```
+
+The alert remains until the job succeeds. Interrupted jobs with the state `unknown` are only a WARNING.
+
+**Check backup tasks**
+
+Check for failed backups within the last 24 hours, or another time frame in seconds with `-c`:
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
+OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
+```
+
+Both modes check all datastores. Use `--name` or `--ignore-datastore` to select them.
 
 ### CLI Usage
 

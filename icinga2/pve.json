@@ -573,6 +573,21 @@
                 "pve_mode": "datastore",
                 "pve_warning": "usage:80,days_left:30"
             }
+        },
+        "tpl-service-pve-jobs": {
+            "check_command": "pve",
+            "customVariables": [],
+            "fields": [],
+            "imports": [
+                "Base Service"
+            ],
+            "object_name": "tpl-service-pve-jobs",
+            "object_type": "template",
+            "use_agent": false,
+            "uuid": "8da184de-6a36-4beb-ab6e-fdaffe826eb8",
+            "vars": {
+                "pve_mode": "jobs"
+            }
         }
     },
     "ServiceSet": {
@@ -806,6 +821,22 @@
                     "customVariables": [],
                     "fields": [],
                     "imports": [
+                        "tpl-service-pve-backup"
+                    ],
+                    "object_name": "pbs-backup",
+                    "object_type": "object",
+                    "uuid": "4de2d7c0-4244-4a55-8349-d96ea99f3f91",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
                         "tpl-service-pve-cpu"
                     ],
                     "object_name": "pbs-cpu",
@@ -859,6 +890,22 @@
                     "object_name": "pbs-io-wait",
                     "object_type": "object",
                     "uuid": "56be0050-3d9a-4a14-b13c-3a36cb7ee1f7",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-jobs"
+                    ],
+                    "object_name": "pbs-jobs",
+                    "object_type": "object",
+                    "uuid": "4e03fc4a-6f18-45a0-accc-15376c09e02b",
                     "vars": {
                         "pve_host": "$host.address$",
                         "pve_product": "pbs",
