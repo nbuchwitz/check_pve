@@ -111,10 +111,17 @@ def failed_backup(node: str, starttime: float = NOW) -> Dict[str, Any]:
     }
 
 
-def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[int, str]:
+def run(
+    args: str,
+    api: Dict[str, Any],
+    capsys: pytest.CaptureFixture,
+    timeouts: Optional[List[float]] = None,
+) -> Tuple[int, str]:
     """Run the plugin against a fake API and return exit code and output."""
 
     def fake_get(url: str, **kwargs: Any) -> MagicMock:
+        if timeouts is not None:
+            timeouts.append(kwargs["timeout"])
         path = url.split("/api2/json/")[1]
         data = api.get(path, 403) if path.endswith("/log") else api[path]
         if isinstance(data, Exception):
@@ -1476,7 +1483,7 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
                 "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "slow"}, {"ns": "ns1"}],
             },
             2,
-            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:slow (no response, rest of the datastore skipped)|",
+            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:slow (no response)|",
             id="old backup and namespace with timeout",
         ),
         pytest.param(
@@ -1486,7 +1493,7 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
                 "admin/datastore/ds1/namespace": [{"ns": ""}, {"ns": "partial"}, {"ns": "ns1"}],
             },
             2,
-            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:partial (no response, rest of the datastore skipped)|",
+            "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:partial (no response)|",
             id="old backup and namespace with partial response",
         ),
         pytest.param(
@@ -1946,3 +1953,37 @@ def test_zero_swap(used: int, expected: int, capsys: pytest.CaptureFixture) -> N
     code, output = run("-m swap -n n1", api, capsys)
     assert code == expected
     assert "1024.0%" not in output
+
+
+@pytest.mark.parametrize("endpoint", ["namespace", "groups"])
+@pytest.mark.parametrize("flag, expected", [("-w", 1), ("-c", 2)])
+def test_backup_age_after_timeout(
+    endpoint: str, flag: str, expected: int, capsys: pytest.CaptureFixture
+) -> None:
+    """A slow datastore must not hide stale backups elsewhere."""
+    api = {
+        **BACKUP_GROUPS,
+        "admin/datastore": [{"store": "ds2"}, {"store": "ds1"}],
+        "admin/datastore/ds2/namespace": [{"ns": ""}],
+        f"admin/datastore/ds2/{endpoint}": requests.exceptions.ReadTimeout(),
+    }
+    code, output = run(f"--product pbs -m backup-age {flag} 3600", api, capsys)
+    assert code == expected
+    assert "ds1:vm/100" in output
+    assert "ds2 (no response)" in output
+
+
+def test_backup_age_deadline(capsys: pytest.CaptureFixture) -> None:
+    """Cap later requests at five seconds and stop when the time runs out."""
+    api = {
+        **BACKUP_GROUPS,
+        "admin/datastore": [{"store": "slow"}, {"store": "ds1"}, {"store": "ds2"}],
+        "admin/datastore/slow/namespace": requests.exceptions.ReadTimeout(),
+    }
+    timeouts = []
+    with patch("check_pve.monotonic", side_effect=[0, 0, 30, 43, 46, 46]):
+        code, output = run("--product pbs -m backup-age -c 3600", api, capsys, timeouts)
+    assert timeouts == [30, 30, 5, 2]
+    assert code == 2
+    assert "ds1:vm/100" in output
+    assert "time limit" in output

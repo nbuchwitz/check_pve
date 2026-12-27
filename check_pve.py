@@ -30,6 +30,7 @@ import os
 import re
 import sys
 from collections import Counter
+from time import monotonic
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple, Union
 
 try:
@@ -49,6 +50,7 @@ VERSION = "2.0.0"
 
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
+BACKUP_AGE_TIMEOUT = 45
 
 # Failed backup tasks for which the log is read
 MAX_FAILED_BACKUPS = 10
@@ -225,17 +227,17 @@ class ProxmoxAPI:
             return file.readline().strip()
 
     def get(
-        self, path: str, params: Optional[Dict] = None, timeout: int = CHECK_API_TIMEOUT
+        self, path: str, params: Optional[Dict] = None, timeout: float = CHECK_API_TIMEOUT
     ) -> Union[Dict, List]:
         """Get data from the API.
 
-        Catch RequestError if the check already has other results. Stop after a NoResponseError,
-        as more timeouts could exceed the time limit of the monitoring system.
+        Catch RequestError if the check already has other results. After a NoResponseError,
+        stop or shorten further requests to stay within the monitoring timeout.
         """
         return self._request(requests.get, path, params=params, timeout=timeout)
 
     def _request(
-        self, send: Callable, path: str, **kwargs: Union[Dict, int, None]
+        self, send: Callable, path: str, **kwargs: Union[Dict, float, None]
     ) -> Union[Dict, List]:
         try:
             response = send(
@@ -1681,49 +1683,60 @@ class CheckPVE:
             self.raise_result(CheckState.CRITICAL)
             self.check_message += "\n" + "\n".join(failed)
 
-    @check_mode("backup-age", products=(PBS,), metrics=(Metric("age"),))
-    def check_backup_age(self) -> None:
-        """Check age of the last backup of each guest or host."""
+    def _get_backup_ages(self) -> Tuple[Dict[str, int], List[str], List[str]]:
+        """Return ages in seconds, unfinished backups and unreadable locations."""
         now = datetime.now().timestamp()
         ages = {}
         unfinished = []
         unreadable = []
+        deadline = monotonic() + BACKUP_AGE_TIMEOUT
+        timeout = CHECK_API_TIMEOUT
+
+        def read(path: str, location: str, params: Optional[Dict] = None) -> Optional[List]:
+            nonlocal timeout
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                unreadable.append(f"{location} (time limit)")
+                return None
+            try:
+                return self.api.get(path, params=params, timeout=min(timeout, remaining))
+            except NoResponseError:
+                timeout = 5
+                unreadable.append(f"{location} (no response)")
+                return None
+            except RequestError:
+                unreadable.append(location)
+            return []
+
         for datastore in self.api.get("admin/datastore"):
             store = datastore["store"]
             if not self._is_store_selected(store):
                 continue
 
             path = f"admin/datastore/{store}"
-            try:
-                data = self.api.get(f"{path}/namespace")
-                namespaces = [namespace["ns"] for namespace in data]
-            except RequestError:
-                unreadable.append(store)
-                continue
-
-            for ns in namespaces:
+            for namespace in read(f"{path}/namespace", store) or []:
+                ns = namespace["ns"]
                 prefix = f"{store}:{ns}/" if ns else f"{store}:"
-                try:
-                    groups = self.api.get(f"{path}/groups", params={"ns": ns})
-                except NoResponseError:
-                    unreadable.append(
-                        f"{prefix.rstrip(':/')} (no response, rest of the datastore skipped)"
-                    )
+                groups = read(f"{path}/groups", prefix.rstrip(":/"), {"ns": ns})
+                if groups is None:
                     break
-                except RequestError:
-                    unreadable.append(prefix.rstrip(":/"))
-                    continue
-
                 for group in groups:
                     name = f"{group['backup-type']}/{group['backup-id']}"
-                    if name not in self.options.ignore_groups:
-                        # The only snapshot of a group can be unfinished
-                        if "index.json.blob" not in group["files"]:
-                            unfinished.append(prefix + name)
-                        # 0 if the group has no snapshots
-                        if group["last-backup"]:
-                            ages[prefix + name] = max(0, int(now - group["last-backup"]))
+                    if name in self.options.ignore_groups:
+                        continue
+                    # The only snapshot of a group can be unfinished.
+                    if "index.json.blob" not in group["files"]:
+                        unfinished.append(prefix + name)
+                    # 0 if the group has no snapshots.
+                    if group["last-backup"]:
+                        ages[prefix + name] = max(0, int(now - group["last-backup"]))
 
+        return ages, unfinished, unreadable
+
+    @check_mode("backup-age", products=(PBS,), metrics=(Metric("age"),))
+    def check_backup_age(self) -> None:
+        """Check age of the last backup of each guest or host."""
+        ages, unfinished, unreadable = self._get_backup_ages()
         thresholds = self.get_thresholds("age")
         finished = {name: age for name, age in ages.items() if name not in unfinished}
         outdated = []
