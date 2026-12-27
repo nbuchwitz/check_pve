@@ -7,7 +7,7 @@
                     "value": "$pve_api_port$"
                 },
                 "--expected-vm-status": {
-                    "description": "Expected status of the VM",
+                    "description": "Expected status of the VM, separate several with a comma",
                     "value": "$pve_expected_vm_status$"
                 },
                 "--ignore-datastore": {
@@ -1105,7 +1105,7 @@
             "uuid": "1f63ca8f-f18e-45ff-9083-7a0c3cc10d35",
             "varname": "pve_expected_vm_status",
             "caption": "PVE: Expected VM Status",
-            "description": "Expected status of the VM",
+            "description": "Expected status of the VM, separate several with a comma",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {},

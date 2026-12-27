@@ -970,6 +970,34 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             "- ds1:vm/100: 1.0 days (CRITICAL)\nCould not read: ds1:partial (no response, rest of the datastore skipped)|",
             id="old backup and namespace with partial response",
         ),
+        pytest.param(
+            "-m vm-status --vmid 100 --expected-vm-status stopped,prelaunch",
+            {"cluster/resources": [{**VM, "status": "prelaunch"}]},
+            0,
+            "VM 'web' is prelaunch on node 'n1'",
+            id="one of several expected vm statuses",
+        ),
+        pytest.param(
+            "-m vm-status --vmid 100 --expected-vm-status 'Stopped, Prelaunch'",
+            {"cluster/resources": [{**VM, "status": "prelaunch"}]},
+            0,
+            "VM 'web' is prelaunch on node 'n1'",
+            id="expected vm statuses with spaces and capitals",
+        ),
+        pytest.param(
+            "-m vm-status --vmid 100 --expected-vm-status stopped,",
+            {"cluster/resources": [{**VM, "status": "prelaunch"}]},
+            3,
+            "empty status",
+            id="empty expected vm status",
+        ),
+        pytest.param(
+            "-m vm-status --vmid 100 --expected-vm-status stopped,paused",
+            {"cluster/resources": [{**VM, "status": "prelaunch"}]},
+            2,
+            "VM 'web' is prelaunch (expected: stopped or paused)",
+            id="none of several expected vm statuses",
+        ),
     ],
 )
 def test_exit_code_and_output(
