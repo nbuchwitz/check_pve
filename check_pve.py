@@ -1485,7 +1485,8 @@ class CheckPVE:
             try:
                 tasks += self.request(
                     self.get_url(f"nodes/{node}/tasks"),
-                    params={"since": since, "limit": 10000, **params},
+                    # The default limit is 50
+                    params={"since": since, "limit": 1000000, **params},
                     raise_error=True,
                 )
             except RequestError:

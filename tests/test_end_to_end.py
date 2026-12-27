@@ -62,6 +62,8 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
         params = kwargs.get("params") or {}
         if "since" in params:
             data = [task for task in data if task["starttime"] >= params["since"]]
+        if "limit" in params:
+            data = data[: params["limit"]]
         return MagicMock(ok=True, json=lambda: {"data": data})
 
     argv = ["check_pve.py", "-e", "pve", "-u", "icinga@pve", "-t", "id=secret", *shlex.split(args)]
@@ -465,6 +467,19 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             3,
             "'VM.Audit' permission",
             id="replication without permission",
+        ),
+        pytest.param(
+            "-m backup -c 864000 --ignore-no-backup",
+            {
+                "cluster/resources": NODES,
+                "nodes/n1/tasks": [
+                    *[{"type": "vzdump", "status": "OK", "starttime": NOW}] * 10000,
+                    {"type": "vzdump", "status": "job errors", "starttime": NOW - 60},
+                ],
+            },
+            2,
+            "10000 backup tasks successful, 1 backup tasks failed",
+            id="failed backup in a long task history",
         ),
     ],
 )
