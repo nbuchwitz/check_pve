@@ -1,3 +1,5 @@
+"""Disk exclusions and remaining lifetime."""
+
 from typing import Dict, List, Union
 from unittest.mock import patch
 
@@ -123,6 +125,7 @@ THRESHOLD_ARGS = "-e endpoint -u user -p password -m disk-health -n pve".split()
 def test_wearout_thresholds(
     disk_check: CheckPVE, args: List[str], wearout: Union[int, str], expected: CheckState
 ) -> None:
+    """Lower wearout values indicate less remaining life."""
     disk_check.options = parse_args(THRESHOLD_ARGS + args)
     disk = {"devpath": "/dev/sdb", "serial": "ABC123", "health": "PASSED", "wearout": wearout}
 
@@ -142,6 +145,7 @@ def test_wearout_thresholds(
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("health", ["PASSED", "FAILED", "UNKNOWN"])
 def test_wearout_critical_is_kept(disk_check: CheckPVE, health: str, reverse: bool) -> None:
+    """Disk order must not affect the worst state."""
     disk_check.options = parse_args(THRESHOLD_ARGS + ["-w", "50", "-c", "30"])
     disks = [
         {"devpath": "/dev/sda", "serial": "A", "health": "PASSED", "wearout": 10},
@@ -168,5 +172,6 @@ def test_wearout_perfdata_range(disk_check: CheckPVE) -> None:
 
 
 def test_wearout_critical_must_be_lower(disk_check: CheckPVE) -> None:
+    """Reject inverted lifetime limits."""
     with pytest.raises(SystemExit):
         parse_args(THRESHOLD_ARGS + ["-w", "30", "-c", "50"])

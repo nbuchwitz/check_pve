@@ -1,3 +1,5 @@
+"""Shared API and check fixtures."""
+
 from argparse import Namespace
 
 import pytest

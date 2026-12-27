@@ -1,67 +1,46 @@
+"""API login and error reporting."""
+
 from pathlib import Path
-import requests
 from unittest.mock import patch
 
 import pytest
+import requests
 
 from check_pve import ProxmoxAPI, RequestError
 
 
-def test_sslerror_is_reported_as_certificate_issue(api):
-    with patch(
-        "check_pve.requests.get",
-        side_effect=requests.exceptions.SSLError("certificate verify failed"),
-    ), pytest.raises(RequestError) as error:
-        api.get("version")
-
-    assert error.value.message == "Could not connect to PVE API: Certificate validation failed"
-
-
-def test_connectionerror_with_cert_msg_is_reported_as_certificate_issue(api):
-    with patch(
-        "check_pve.requests.get",
-        side_effect=requests.exceptions.ConnectionError("certificate verify failed"),
-    ), pytest.raises(RequestError) as error:
-        api.get("version")
-
-    assert error.value.message == "Could not connect to PVE API: Certificate validation failed"
-
-
-def test_connectionerror_with_dns_msg_is_reported_as_resolve_issue(api):
-    with patch(
-        "check_pve.requests.get",
-        side_effect=requests.exceptions.ConnectionError(
-            "Failed to establish a new connection: [Errno -2] Name or service not known"
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (
+            requests.exceptions.SSLError("certificate verify failed"),
+            "Certificate validation failed",
         ),
-    ), pytest.raises(RequestError) as error:
-        api.get("version")
-
-    assert error.value.message == "Could not connect to PVE API: Failed to resolve hostname"
-
-
-def test_refused_connection_is_not_reported_as_resolve_issue(api):
-    with patch(
-        "check_pve.requests.get",
-        side_effect=requests.exceptions.ConnectionError(
-            "Failed to establish a new connection: [Errno 111] Connection refused"
+        (requests.ConnectionError("certificate verify failed"), "Certificate validation failed"),
+        (
+            requests.ConnectionError(
+                "Failed to establish a new connection: [Errno -2] Name or service not known"
+            ),
+            "Failed to resolve hostname",
         ),
-    ), pytest.raises(RequestError) as error:
+        (
+            requests.ConnectionError(
+                "Failed to establish a new connection: [Errno 111] Connection refused"
+            ),
+            "Connection refused",
+        ),
+        (requests.ConnectionError("some other error"), "some other error"),
+    ],
+)
+def test_connection_error(api: ProxmoxAPI, error: requests.RequestException, reason: str) -> None:
+    """Some requests versions only include the cause in the error text."""
+    with patch("check_pve.requests.get", side_effect=error), pytest.raises(RequestError) as caught:
         api.get("version")
-
-    assert error.value.message == "Could not connect to PVE API: Connection refused"
-
-
-def test_connectionerror_with_other_msg_falls_back_to_message(api):
-    with patch(
-        "check_pve.requests.get",
-        side_effect=requests.exceptions.ConnectionError("some other error"),
-    ), pytest.raises(RequestError) as error:
-        api.get("version")
-
-    assert error.value.message == "Could not connect to PVE API: some other error"
+    assert caught.value.message == f"Could not connect to PVE API: {reason}"
 
 
-def test_http_error_contains_reason(api):
+def test_http_error_contains_reason(api: ProxmoxAPI) -> None:
+    """Keep the server's explanation alongside the HTTP status."""
     response = requests.Response()
     response.status_code = 500
     response.reason = "binary not installed: /usr/bin/ceph-mon"

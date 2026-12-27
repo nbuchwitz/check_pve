@@ -1,3 +1,5 @@
+"""Running and failed tasks."""
+
 from typing import Dict, List
 from unittest.mock import MagicMock, patch
 import shlex
@@ -7,7 +9,8 @@ import pytest
 from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
-def test_arguments(pve_instance: CheckPVE) -> None:
+def test_arguments() -> None:
+    """Allow a node filter and limits on running tasks."""
     cli_args = "-e endpoint -u user -p password -m task-queue"
 
     args = parse_args(shlex.split(cli_args))

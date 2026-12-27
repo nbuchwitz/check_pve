@@ -1,4 +1,6 @@
-from typing import Dict, List, Optional
+"""Interface and bond checks."""
+
+from typing import Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
 import shlex
 
@@ -7,7 +9,8 @@ import pytest
 from check_pve import CheckPVE, CheckState, ProxmoxAPI, parse_args
 
 
-def test_arguments(pve_instance: CheckPVE) -> None:
+def test_arguments() -> None:
+    """Accept multiple interface exclusions."""
     cli_args = "-e endpoint -u user -p password -m network-status -n node1"
 
     args = parse_args(shlex.split(cli_args))
@@ -25,7 +28,8 @@ def test_arguments(pve_instance: CheckPVE) -> None:
 
 
 @pytest.fixture(autouse=True)
-def has_privilege() -> None:
+def has_privilege() -> Iterator[None]:
+    """Allow bridge checks without another API request."""
     with patch.object(CheckPVE, "_has_privilege", return_value=True):
         yield
 

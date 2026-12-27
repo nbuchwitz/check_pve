@@ -22,8 +22,11 @@ jobs:
 
       - name: Check styling with black
         run: |
-          black --check *.py
+          black --check .
 
       - name: Run ruff linter
         run: |
-          ruff check *.py
+          ruff check .
+
+      - name: Report functions above the complexity limit
+        run: ruff check --select C901 --exit-zero *.py
