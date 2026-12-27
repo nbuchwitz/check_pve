@@ -468,11 +468,8 @@ The status text is only informational and does not change the result.
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m zfs-fragmentation -n pve -w 40 -c 60
 CRITICAL - 2 of 2 ZFS pools are above fragmentation thresholds:
-
 - rpool (71 %) is CRITICAL
-- diskpool (50 %) is WARNING
-|fragmentation_diskpool=50%;40.0;60.0 fragmentation_rpool=71%;40.0;60.0
-
+- diskpool (50 %) is WARNING|fragmentation_diskpool=50%;40.0;60.0 fragmentation_rpool=71%;40.0;60.0
 ```
 
 Check for specific pool:
