@@ -426,16 +426,17 @@ class CheckPVE:
             if name.lower() in ignore_disks or (serial and serial.lower() in ignore_disks):
                 continue
 
-            if disk["health"] in ("UNKNOWN", "SMART Disabled"):
+            health = disk.get("health", "UNKNOWN")
+            if health in ("UNKNOWN", "SMART Disabled"):
                 if self.check_result != CheckState.CRITICAL:
                     self.check_result = CheckState.WARNING
                 unknown.append({"serial": serial, "device": disk["devpath"]})
 
-            elif disk["health"] not in ("PASSED", "OK"):
+            elif health not in ("PASSED", "OK"):
                 self.check_result = CheckState.CRITICAL
                 failed.append({"serial": serial, "device": disk["devpath"]})
 
-            if disk["wearout"] != "N/A":
+            if disk.get("wearout", "N/A") != "N/A":
                 metric = f"wearout_{name}"
                 self.add_perfdata(metric, disk["wearout"], lower=True)
 
@@ -495,9 +496,14 @@ class CheckPVE:
         performance_data = []
 
         for job in data:
-            if job["fail_count"] > 0:
+            fail_count = job.get("fail_count", 0)
+            if fail_count > 0:
                 failed_jobs.append(
-                    {"guest": job["guest"], "fail_count": job["fail_count"], "error": job["error"]}
+                    {
+                        "guest": job["guest"],
+                        "fail_count": fail_count,
+                        "error": job.get("error", "unknown"),
+                    }
                 )
             elif "duration" in job:
                 # Jobs which never ran have no duration
