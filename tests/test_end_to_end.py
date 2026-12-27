@@ -278,6 +278,13 @@ def test_absolute_guest_usage_without_capacity(capsys: pytest.CaptureFixture) ->
             id="empty name",
         ),
         pytest.param(
+            "-m snapshot-age -n ''",
+            {},
+            3,
+            "argument -n/--node: must not be empty",
+            id="empty node",
+        ),
+        pytest.param(
             "--product pbs -m backup",
             {
                 "nodes/localhost/tasks": [
