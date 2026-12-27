@@ -2071,6 +2071,14 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
     if mode.needs_guest and not (options.name or options.vmid):
         p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
 
+    ignored = []
+    if mode.name == "storage":
+        ignored = options.ignore_storages
+    elif options.product == "pbs" and mode.name in ("datastore", "jobs", "backup", "backup-age"):
+        ignored = options.ignore_datastores
+    if options.name in ignored:
+        p.error(f"'{options.name}' can not be selected with --name and ignored")
+
     named = {**options.threshold_warning, **options.threshold_critical}
     named.pop(None, None)
     for name in named:

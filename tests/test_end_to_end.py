@@ -199,6 +199,20 @@ def run(args: str, api: Dict[str, Any], capsys: pytest.CaptureFixture) -> Tuple[
             id="empty name",
         ),
         pytest.param(
+            "--product pbs -m jobs --name ds1 --ignore-datastore ds1",
+            {},
+            3,
+            "'ds1' can not be selected with --name and ignored",
+            id="datastore selected and ignored",
+        ),
+        pytest.param(
+            "-m storage -n n1 --name nfs --ignore-storage nfs",
+            {},
+            3,
+            "'nfs' can not be selected with --name and ignored",
+            id="storage selected and ignored",
+        ),
+        pytest.param(
             "-m task-queue -w running:10 -c running_tasks:5",
             {},
             3,
