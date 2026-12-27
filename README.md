@@ -512,8 +512,11 @@ Check task history of the last 24 hours on all nodes:
 
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m backup
-CRITICAL - 8 backup tasks successful, 3 backup tasks failed within the last 86400.0s
+CRITICAL - 8 backup tasks successful, 1 backup tasks failed within the last 86400.0s
+- Guest 103 on node 'node1' at 2026-12-26 21:00: unable to find VM '103'
 ```
+
+The reasons are shown for the last 10 failed tasks.
 
 Check for specific node and time frame (in seconds):
 
