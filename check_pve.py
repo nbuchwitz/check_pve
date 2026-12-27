@@ -340,7 +340,6 @@ class CheckMode(NamedTuple):
     name: str
     check: Callable
     needs_node: bool
-    needs_name: bool
     needs_guest: bool
     metrics: Tuple[Metric, ...]
 
@@ -376,14 +375,13 @@ def check_mode(
     *aliases: str,
     products: Tuple[Product, ...] = (PVE,),
     needs_node: bool = True,
-    needs_name: bool = False,
     needs_guest: bool = False,
     metrics: Tuple[Metric, ...] = (),
 ) -> Callable:
     """Make a method available as check mode. Aliases are old spellings of the name."""
 
     def register(check: Callable) -> Callable:
-        mode = CheckMode(name, check, needs_node, needs_name, needs_guest, metrics)
+        mode = CheckMode(name, check, needs_node, needs_guest, metrics)
         for product in products:
             CHECK_MODES[product].update({spelling: mode for spelling in (name, *aliases)})
         return check
@@ -435,18 +433,41 @@ class CheckPVE:
     def _check_usage(self, result: Union[Dict, float], message: str, metric: str = "usage") -> None:
         """Check a fraction, or a dict with used and total bytes."""
         if isinstance(result, dict):
-            total = self.get_value(result["total"])
-            used = self.get_value(result["used"])
-            usage = self.get_value(result["used"], result["total"])
-            self._check_metric("usage", usage)
-            self._check_metric("used", used, unit=self.options.unit, max_value=total)
-            shown = f"{used} {self.options.unit}" if self.options.values_mb else f"{usage} %"
+            shown = self._check_used_space(result)[1]
         else:
             usage = round(float(result) * 100, 2)
             self._check_metric(metric, usage)
             shown = f"{usage} %"
 
         self.check_message = f"{message} {shown}"
+
+    def _check_used_space(
+        self, result: Dict, suffix: str = "", label_suffix: str = ""
+    ) -> Tuple[CheckState, str]:
+        """Check used and total bytes and return the state and the usage as text."""
+        total = self.get_value(result["total"])
+        used = self.get_value(result["used"])
+        usage = self.get_value(result["used"], result["total"])
+        unit = self.options.unit
+        states = (
+            self._check_metric(f"usage{suffix}", usage, label=f"usage{label_suffix}"),
+            self._check_metric(f"used{suffix}", used, unit, total, label=f"used{label_suffix}"),
+        )
+        shown = f"{used} {unit}" if self.options.values_mb else f"{usage} %"
+        return max(states, key=CheckState.get_severity), shown
+
+    def _set_summary(self, kind: str, results: List[Tuple[str, CheckState, str]]) -> None:
+        """Set the message to a list of names with their state and details."""
+        problems = sum(state != CheckState.OK for _, state, _ in results)
+        if problems:
+            self.check_message = f"{problems} of {len(results)} {kind} have problems:"
+        else:
+            self.check_message = f"All {len(results)} {kind} are OK:"
+
+        for name, state, details in results:
+            self.check_message += f"\n- {name}: {details}"
+            if state != CheckState.OK:
+                self.check_message += f" ({state.name})"
 
     @check_mode(
         "vm",
@@ -1142,24 +1163,64 @@ class CheckPVE:
         # A custom certificate is used instead of the default one
         return by_name.get("pveproxy-ssl.pem") or by_name.get("pve-ssl.pem")
 
-    @check_mode("storage", needs_name=True, metrics=USAGE_METRICS)
+    @check_mode(
+        "storage",
+        metrics=(
+            *USAGE_METRICS,
+            Metric("usage_<storage>", fallback="usage", scaled=False),
+            Metric("used_<storage>", fallback="used", scaled=True),
+        ),
+    )
     def check_storage(self) -> None:
-        """Check if storage exists and return usage."""
-        name = self.options.name
+        """Check availability and usage of all storages of a node or a single one."""
         data = self.api.get(f"nodes/{self.options.node}/storage")
+        if self.options.name:
+            self._check_single_storage(data)
+            return
 
-        storage = next((s for s in data if s["storage"] == name), None)
+        results = []
+        for storage in data:
+            name = storage["storage"]
+            if name in self.options.ignore_storages or not storage.get("enabled", 1):
+                continue
+
+            if not storage.get("active", 1):
+                state, details = CheckState.CRITICAL, "inactive"
+            elif not storage.get("total"):
+                state, details = CheckState.OK, "available"
+            else:
+                state, usage = self._check_used_space(storage, f"_{name}", f"_{name}")
+                details = f"{usage} used"
+            self.raise_result(state)
+            results.append((name, state, details))
+
+        if results:
+            self._set_summary("storages", results)
+            return
+
+        self.raise_result(CheckState.UNKNOWN)
+        if data:
+            self.check_message = (
+                f"All storages on node '{self.options.node}' are disabled or ignored"
+            )
+        else:
+            self.check_message = (
+                f"No storages found on node '{self.options.node}'. "
+                "Check if the API user has the 'Datastore.Audit' privilege"
+            )
+
+    def _check_single_storage(self, storages: List[Dict]) -> None:
+        name = self.options.name
+        storage = next((s for s in storages if s["storage"] == name), None)
         if storage is None:
             self.raise_result(CheckState.CRITICAL)
             self.check_message = f"Storage '{name}' doesn't exist on node '{self.options.node}'"
-            return
-
-        if not storage.get("active", 1):
+        elif not storage.get("active", 1):
             self.raise_result(CheckState.CRITICAL)
             self.check_message = f"Storage '{name}' is inactive on node '{self.options.node}'"
-            return
-
-        self._check_usage(storage, f"Usage of storage '{name}' is")
+        else:
+            shown = self._check_used_space(storage, f"_{name}")[1]
+            self.check_message = f"Usage of storage '{name}' is {shown}"
 
     def _has_privilege(self, path: str, *privileges: str) -> bool:
         """Check if the API user has at least one of the privileges on the given path."""
@@ -1322,25 +1383,20 @@ class CheckPVE:
             self.check_message += ". Check if the API user has the 'Datastore.Audit' privilege"
             return
 
-        problems = 0
-        lines = []
+        results = []
         for store in stores:
             state, details = self._check_single_datastore(store, maintenance.get(store["store"]))
-            if state != CheckState.OK:
-                problems += 1
-                details += f" ({state.name})"
-            lines.append((store["store"], details))
             self.raise_result(state)
+            results.append((store["store"], state, details))
 
-        if len(lines) == 1:
-            self.check_message = "Datastore '{}': {}".format(*lines[0])
+        if len(results) > 1:
+            self._set_summary("datastores", results)
             return
 
-        if problems:
-            self.check_message = f"{problems} of {len(stores)} datastores have problems:\n"
-        else:
-            self.check_message = f"All {len(stores)} datastores are OK:\n"
-        self.check_message += "\n".join(f"- {store}: {details}" for store, details in lines)
+        store, state, details = results[0]
+        self.check_message = f"Datastore '{store}': {details}"
+        if state != CheckState.OK:
+            self.check_message += f" ({state.name})"
 
     def _check_single_datastore(
         self, store: Dict, maintenance: Optional[str]
@@ -1967,6 +2023,14 @@ def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
     )
 
     check_opts.add_argument(
+        "--ignore-storage",
+        dest="ignore_storages",
+        action="append",
+        metavar="NAME",
+        help="Ignore storage NAME if all storages are checked",
+        default=[],
+    )
+    check_opts.add_argument(
         "--ignore-interface",
         dest="ignore_interfaces",
         action="append",
@@ -2005,9 +2069,6 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
 
     if mode.needs_guest and not (options.name or options.vmid):
         p.error(f"--mode {options.mode} requires either vm name (--name) or id (--vmid)")
-
-    if mode.needs_name and not options.name:
-        p.error(f"--mode {options.mode} requires storage name (--name)")
 
     named = {**options.threshold_warning, **options.threshold_critical}
     named.pop(None, None)

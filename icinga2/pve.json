@@ -44,6 +44,11 @@
                     "repeat_key": true,
                     "value": "$pve_ignore_services$"
                 },
+                "--ignore-storage": {
+                    "description": "Ignore storages if all storages of a node are checked",
+                    "repeat_key": true,
+                    "value": "$pve_ignore_storages$"
+                },
                 "--ignore-vm-status": {
                     "description": "Ignore VM status in check",
                     "set_if": "$pve_ignore_vm_status$",
@@ -264,6 +269,11 @@
                 },
                 {
                     "datafield_id": 28,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 29,
                     "is_required": "n",
                     "var_filter": null
                 }
@@ -1372,6 +1382,16 @@
             "varname": "pve_ignore_groups",
             "caption": "PVE: Ignore Backup Groups",
             "description": "Ignore backup groups (e.g. vm/100) of the Proxmox Backup Server in backup age check",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "29": {
+            "uuid": "050df73c-fa61-4299-ae96-2c5a4530c986",
+            "varname": "pve_ignore_storages",
+            "caption": "PVE: Ignore Storages",
+            "description": "Ignore storages if all storages of a node are checked",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
             "format": null,
             "settings": {},

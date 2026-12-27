@@ -32,7 +32,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 | `replication` | Storage replication jobs | ✓ |  |
 | `services` | State of the services | ✓ | ✓ |
 | `snapshot-age` | Age of snapshots | ✓ |  |
-| `storage` | Availability and usage of a storage | ✓ |  |
+| `storage` | Availability and usage of all storages or a single one | ✓ |  |
 | `subscription` | Status and expiry of the subscription | ✓ | ✓ |
 | `swap` | Swap usage | ✓ | ✓ |
 | `task-queue` | Running and failed tasks | ✓ |  |
@@ -235,7 +235,7 @@ usage: check_pve.py [-h] [--version] [--product {pve,pbs}] [-e API_ENDPOINT] [--
                     [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,qdevice,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
                     [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status STATUS]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
-                    [--ignore-pools NAME] [--ignore-interface NAME] [--ignore-no-backup]
+                    [--ignore-pools NAME] [--ignore-storage NAME] [--ignore-interface NAME] [--ignore-no-backup]
                     [-w THRESHOLD_WARNING] [-c THRESHOLD_CRITICAL] [-M] [-V MIN_VERSION]
                     [--unit {GB,MB,KB,GiB,MiB,KiB,B}]
 
@@ -282,6 +282,8 @@ Check Options:
   --ignore-disk DISK    Ignore disk DISK in health check. Accepts either the device name (e.g. 'sdb') or the
                         disk's serial number; matching is case-insensitive. Can be given multiple times.
   --ignore-pools NAME   Ignore VMs and containers in pool(s) NAME in checks
+  --ignore-storage NAME
+                        Ignore storage NAME if all storages are checked
   --ignore-interface NAME
                         Ignore network interface NAME in network status check
   -w, --warning THRESHOLD_WARNING
@@ -368,6 +370,18 @@ WARNING - 1 of 2 disks have a low remaining lifetime:
 Set limits per disk with `-w wearout_sdb:40,wearout_sdc:60`.
 
 **Check storage usage**
+
+Check all storages of a node:
+```
+./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 -w 80 -c 90
+WARNING - 1 of 2 storages have problems:
+- local: 54.23 % used
+- vms: 85.0 % used (WARNING)|usage_local=54.23%;80.0;90.0;0; used_local=128513.11MiB;;;0;236980.36 usage_vms=85.0%;80.0;90.0;0; used_vms=870400.0MiB;;;0;1024000.0
+```
+
+Set limits per storage with `-w usage_local:90`. An inactive storage is CRITICAL. Exclude storages with `--ignore-storage <NAME>`.
+
+Check a single storage:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m storage -n node1 --name local
 OK - Storage usage is 54.23%|usage=54.23%;; used=128513.11MB;;;236980.36
