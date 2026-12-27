@@ -1133,7 +1133,9 @@ def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFix
 def test_readme_lists_all_modes() -> None:
     """Check that the usage in the README is up to date."""
     readme = (Path(__file__).parent.parent / "README.md").read_text()
-    pve_modes = sorted(CHECK_MODES[PVE])
-    pbs_modes = sorted({mode.name for mode in CHECK_MODES[PBS].values()})
-    assert readme.count("{" + ",".join(pve_modes) + "}") == 2
-    assert ", ".join(f"`{name}`" for name in pbs_modes) in readme
+    assert readme.count("{" + ",".join(sorted(CHECK_MODES[PVE])) + "}") == 2
+
+    for column, product in ((3, PVE), (4, PBS)):
+        rows = [line.split("|") for line in readme.splitlines() if line.count("|") == 5]
+        listed = {row[1].strip(" `") for row in rows if row[column].strip() == "✓"}
+        assert listed == {mode.name for mode in CHECK_MODES[product].values()}
