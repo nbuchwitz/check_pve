@@ -320,6 +320,20 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "All services are running",
             id="finished oneshot service",
         ),
+        pytest.param(
+            "-m replication -n n1",
+            {"nodes/n1/replication": [{"id": "100-0", "guest": 100, "fail_count": 2}]},
+            1,
+            "GUEST: 100, FAIL_COUNT: 2",
+            id="failed replication without error message",
+        ),
+        pytest.param(
+            "-m disk-health -n n1",
+            {"nodes/n1/disks/list": [{"devpath": "/dev/sda"}]},
+            1,
+            "1 of 1 disks have unknown health status",
+            id="disk without health status",
+        ),
     ],
 )
 def test_exit_code_and_output(
