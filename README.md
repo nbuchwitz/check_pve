@@ -199,7 +199,7 @@ Add `--product pbs` to check a Proxmox Backup Server:
 OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 ```
 
-These modes are available: `backup`, `cpu`, `datastore`, `disk-health`, `io-wait`, `jobs`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
+These modes are available: `backup`, `backup-age`, `cpu`, `datastore`, `disk-health`, `io-wait`, `jobs`, `memory`, `services`, `subscription`, `swap`, `updates`, `version`, `zfs-fragmentation`, `zfs-health`
 
 The default port is 8007 and `--node` is not needed. `--product pbs --help` lists all options.
 
@@ -238,7 +238,20 @@ Check for failed backups within the last 24 hours, or another time frame in seco
 OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
 ```
 
-Both modes check all datastores. Use `--name` or `--ignore-datastore` to select them.
+Backups which were never started are only noticed by `backup-age`.
+
+**Check backup age**
+
+Check the last backup of each guest and host in all namespaces (thresholds are specified in seconds):
+```
+./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup-age -w 172800 -c 604800
+WARNING - 1 of 12 last backups are too old:
+- store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
+```
+
+Backups of deleted guests remain on the server. Exclude them with `--ignore-group vm/122`. Guests which were never backed up are not known to the Backup Server.
+
+The modes `datastore`, `jobs`, `backup` and `backup-age` check all datastores. Use `--name` or `--ignore-datastore` to select them.
 
 ### CLI Usage
 

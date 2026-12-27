@@ -20,6 +20,11 @@
                     "repeat_key": true,
                     "value": "$pve_ignore_disks$"
                 },
+                "--ignore-group": {
+                    "description": "Ignore backup groups (e.g. vm/100) of the Proxmox Backup Server in backup age check",
+                    "repeat_key": true,
+                    "value": "$pve_ignore_groups$"
+                },
                 "--ignore-interface": {
                     "repeat_key": true,
                     "value": "$pve_ignore_interfaces$"
@@ -254,6 +259,11 @@
                 },
                 {
                     "datafield_id": 27,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 28,
                     "is_required": "n",
                     "var_filter": null
                 }
@@ -588,6 +598,23 @@
             "vars": {
                 "pve_mode": "jobs"
             }
+        },
+        "tpl-service-pve-backup-age": {
+            "check_command": "pve",
+            "customVariables": [],
+            "fields": [],
+            "imports": [
+                "Base Service"
+            ],
+            "object_name": "tpl-service-pve-backup-age",
+            "object_type": "template",
+            "use_agent": false,
+            "uuid": "e74e3527-c779-41ce-8cb1-d394242656e9",
+            "vars": {
+                "pve_critical": "604800",
+                "pve_mode": "backup-age",
+                "pve_warning": "172800"
+            }
         }
     },
     "ServiceSet": {
@@ -826,6 +853,22 @@
                     "object_name": "pbs-backup",
                     "object_type": "object",
                     "uuid": "4de2d7c0-4244-4a55-8349-d96ea99f3f91",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-backup-age"
+                    ],
+                    "object_name": "pbs-backup-age",
+                    "object_type": "object",
+                    "uuid": "4226a424-b276-4adb-acf2-daddf788f0f3",
                     "vars": {
                         "pve_host": "$host.address$",
                         "pve_product": "pbs",
@@ -1319,6 +1362,16 @@
             "varname": "pve_ignore_datastores",
             "caption": "PVE: Ignore Datastores",
             "description": "Ignore datastores of the Proxmox Backup Server in check",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "28": {
+            "uuid": "bdcc61e6-10fd-4d0f-8055-98c8774cf2b4",
+            "varname": "pve_ignore_groups",
+            "caption": "PVE: Ignore Backup Groups",
+            "description": "Ignore backup groups (e.g. vm/100) of the Proxmox Backup Server in backup age check",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeArray",
             "format": null,
             "settings": {},
