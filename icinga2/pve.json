@@ -2,6 +2,10 @@
     "Command": {
         "pve": {
             "arguments": {
+                "--api-port": {
+                    "description": "Port of the PVE API (default: 8006, or 8007 for pbs)",
+                    "value": "$pve_api_port$"
+                },
                 "--expected-vm-status": {
                     "description": "Expected status of the VM",
                     "value": "$pve_expected_vm_status$"
@@ -43,10 +47,26 @@
                     "description": "Name of storage or vm to check",
                     "value": "$pve_resource_name$"
                 },
+                "--product": {
+                    "description": "Product to check: pve (default) or pbs for Proxmox Backup Server",
+                    "value": "$pve_product$"
+                },
+                "--unit": {
+                    "description": "Unit for values and performance data (GB, MB, KB, GiB, MiB, KiB, B)",
+                    "value": "$pve_unit$"
+                },
+                "--vmid": {
+                    "description": "ID of the VM or container to check",
+                    "value": "$pve_vmid$"
+                },
                 "-M": {
                     "description": "Unit of tresholds and values is MB",
                     "set_if": "$pve_tresholds_mb$",
                     "set_if_format": "string"
+                },
+                "-P": {
+                    "description": "File which contains the API user password",
+                    "value": "$pve_password_file$"
                 },
                 "-T": "$pve_token_file$",
                 "-V": {
@@ -63,7 +83,7 @@
                     "value": "$pve_host$"
                 },
                 "-k": {
-                    "description": "Connect to this host instead of $pve_host$",
+                    "description": "Do not verify the HTTPS certificate",
                     "set_if": "$pve_insecure_connection$",
                     "set_if_format": "string"
                 },
@@ -199,6 +219,31 @@
                 },
                 {
                     "datafield_id": 14,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 22,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 23,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 24,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 25,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 26,
                     "is_required": "n",
                     "var_filter": null
                 }
@@ -469,6 +514,38 @@
                 "pve_mode": "swap",
                 "pve_warning": "30"
             }
+        },
+        "tpl-service-pve-zfs-fragmentation": {
+            "check_command": "pve",
+            "customVariables": [],
+            "fields": [],
+            "imports": [
+                "Base Service"
+            ],
+            "object_name": "tpl-service-pve-zfs-fragmentation",
+            "object_type": "template",
+            "use_agent": false,
+            "uuid": "074bef42-3847-4369-843a-5a73c5734fc4",
+            "vars": {
+                "pve_critical": "60",
+                "pve_mode": "zfs-fragmentation",
+                "pve_warning": "40"
+            }
+        },
+        "tpl-service-pve-qdevice": {
+            "check_command": "pve",
+            "customVariables": [],
+            "fields": [],
+            "imports": [
+                "Base Service"
+            ],
+            "object_name": "tpl-service-pve-qdevice",
+            "object_type": "template",
+            "use_agent": false,
+            "uuid": "7df1f99f-d9ad-4301-a94e-5968460492f5",
+            "vars": {
+                "pve_mode": "qdevice"
+            }
         }
     },
     "ServiceSet": {
@@ -693,6 +770,189 @@
                 }
             ],
             "uuid": "10614941-d416-4177-bfd0-b0dcd5ee745b"
+        },
+        "Proxmox-Backup-Server": {
+            "object_name": "Proxmox-Backup-Server",
+            "object_type": "template",
+            "services": [
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-cpu"
+                    ],
+                    "object_name": "pbs-cpu",
+                    "object_type": "object",
+                    "uuid": "da42f30e-3802-410d-859b-16894b298c61",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-disk-health"
+                    ],
+                    "object_name": "pbs-disk-health",
+                    "object_type": "object",
+                    "uuid": "21a553b0-65cf-4095-aff6-134c072269dc",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-io-wait"
+                    ],
+                    "object_name": "pbs-io-wait",
+                    "object_type": "object",
+                    "uuid": "56be0050-3d9a-4a14-b13c-3a36cb7ee1f7",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-memory"
+                    ],
+                    "object_name": "pbs-memory",
+                    "object_type": "object",
+                    "uuid": "1237b5b0-9006-41fe-b0d9-913b43cd2c9a",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-services"
+                    ],
+                    "object_name": "pbs-services",
+                    "object_type": "object",
+                    "uuid": "aadcc8ae-1b2c-4a0c-b522-6d3777884b45",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-subscription"
+                    ],
+                    "object_name": "pbs-subscription",
+                    "object_type": "object",
+                    "uuid": "f1ae1010-5e11-43e5-bb84-51229c460e06",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-swap"
+                    ],
+                    "object_name": "pbs-swap",
+                    "object_type": "object",
+                    "uuid": "aa9da3c8-df5f-49cf-9b47-8c961295c559",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-updates"
+                    ],
+                    "object_name": "pbs-updates",
+                    "object_type": "object",
+                    "uuid": "8a95d4ca-2009-46ca-a790-53e3080b4ea4",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-version"
+                    ],
+                    "object_name": "pbs-version",
+                    "object_type": "object",
+                    "uuid": "c5eec5a6-0145-4896-bc5e-c6ebcc71dc05",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-zfs-fragmentation"
+                    ],
+                    "object_name": "pbs-zfs-fragmentation",
+                    "object_type": "object",
+                    "uuid": "90d7537e-c344-4217-b850-53cb9ba6deaf",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                },
+                {
+                    "customVariables": [],
+                    "fields": [],
+                    "imports": [
+                        "tpl-service-pve-zfs-health"
+                    ],
+                    "object_name": "pbs-zfs-health",
+                    "object_type": "object",
+                    "uuid": "ab992ef7-902a-47ed-998b-31036e574f7c",
+                    "vars": {
+                        "pve_host": "$host.address$",
+                        "pve_product": "pbs",
+                        "pve_token": "$host.vars.proxmox_api_token$",
+                        "pve_user": "$host.vars.proxmox_api_user$"
+                    }
+                }
+            ],
+            "uuid": "c2b72d72-ad9f-4756-a27e-9782c6714100"
         }
     },
     "Datafield": {
@@ -912,6 +1172,56 @@
             "settings": {
                 "visibility": "visible"
             },
+            "category": null
+        },
+        "22": {
+            "uuid": "cb26b48a-586c-4e32-8fe6-4026db6f28f1",
+            "varname": "pve_product",
+            "caption": "PVE: Product",
+            "description": "Product to check: pve (default) or pbs for Proxmox Backup Server",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "23": {
+            "uuid": "6bbbffb3-9d66-4728-a4d4-6f71f0d9666a",
+            "varname": "pve_api_port",
+            "caption": "PVE: API Port",
+            "description": "Port of the PVE API (default: 8006, or 8007 for pbs)",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "24": {
+            "uuid": "f1517986-3343-4308-a275-9d548b162318",
+            "varname": "pve_vmid",
+            "caption": "PVE: VM ID",
+            "description": "ID of the VM or container to check",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "25": {
+            "uuid": "0655e358-592d-40ee-ae84-bec3f7c4b851",
+            "varname": "pve_unit",
+            "caption": "PVE: Unit",
+            "description": "Unit for values and performance data (GB, MB, KB, GiB, MiB, KiB, B)",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "26": {
+            "uuid": "32d6cb36-a7ef-44ff-8dfa-e2fd9a0e7683",
+            "varname": "pve_password_file",
+            "caption": "PVE: Password File",
+            "description": "File which contains the API user password",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
+            "format": null,
+            "settings": {},
             "category": null
         }
     }

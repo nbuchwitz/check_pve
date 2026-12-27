@@ -181,6 +181,8 @@ icingacli director basket restore --verbose < pve.json
 
 The service sets are split into two parts - one for cluster wide checks (e.g., `pve-cluster` or `pve-ceph-health`) and one for per-host checks. This makes it easier to schedule downtimes during maintenances on one host. Therefore, add the `Proxmox` service set to all of your hosts and add the `Proxmox-Clusterwide` service set to only one of them.
 
+For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`.
+
 ### Proxmox Backup Server
 
 Add `--product pbs` to check a Proxmox Backup Server:

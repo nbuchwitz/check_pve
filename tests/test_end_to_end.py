@@ -1,5 +1,6 @@
 """End-to-end tests against a fake API."""
 
+import re
 import shlex
 import sys
 import time
@@ -703,6 +704,22 @@ def test_check_setup_pbs(capsys: pytest.CaptureFixture) -> None:
     assert "Optional" not in output
     assert "secret" not in output
     assert code == 1
+
+
+@pytest.mark.parametrize("filename", ["command.conf", "pve.json"])
+def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFixture) -> None:
+    """Check that new options are added to the Icinga command and the Director basket."""
+    with patch.object(sys, "argv", ["check_pve.py", "--help"]), pytest.raises(SystemExit):
+        main()
+    options = re.findall(r"^  (-.*?)(?:  |$)", capsys.readouterr().out, re.MULTILINE)
+
+    config = (Path(__file__).parent.parent / "icinga2" / filename).read_text()
+    missing = [
+        option
+        for option in options
+        if not any(f'"{name}"' in config for name in re.findall(r"(?<!\S)--?[\w-]+", option))
+    ]
+    assert missing == ["-h, --help", "--version", "--check-setup"]
 
 
 def test_readme_lists_all_modes() -> None:
