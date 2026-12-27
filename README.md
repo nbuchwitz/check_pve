@@ -233,7 +233,7 @@ For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`. Withou
 usage: check_pve.py [-h] [--version] [--product {pve,pbs}] [-e API_ENDPOINT] [--api-port API_PORT] [-u API_USER]
                     [-p API_PASSWORD | -P API_PASSWORD_FILE | -t API_TOKEN | -T API_TOKEN_FILE] [-k]
                     [-m {backup,ceph-health,certificate,cluster,cpu,disk-health,io-wait,io_wait,memory,network-status,qdevice,replication,services,snapshot-age,storage,subscription,swap,task-queue,updates,version,vm,vm-status,vm_status,zfs-fragmentation,zfs-health}]
-                    [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status {running,stopped,paused}]
+                    [--check-setup] [-n NODE] [--name NAME] [--vmid VMID] [--expected-vm-status STATUS]
                     [--ignore-vmid VMID] [--ignore-vm-status] [--ignore-service NAME] [--ignore-disk DISK]
                     [--ignore-pools NAME] [--ignore-interface NAME] [--ignore-no-backup]
                     [-w THRESHOLD_WARNING] [-c THRESHOLD_CRITICAL] [-M] [-V MIN_VERSION]
@@ -272,8 +272,9 @@ Check Options:
                         snapshot-age, task-queue, version, vm, vm-status)
   --name NAME           Name of storage, vm, or container
   --vmid VMID           ID of virtual machine or container
-  --expected-vm-status {running,stopped,paused}
-                        Expected VM status
+  --expected-vm-status STATUS
+                        Expected VM status, e.g. running (default), stopped, paused or prelaunch. Separate several
+                        accepted ones with a comma
   --ignore-vmid VMID    Ignore VM with vmid in checks
   --ignore-vm-status    Ignore VM status in checks
   --ignore-service NAME
@@ -422,9 +423,10 @@ OK - VM 'test-vm' is not running
 Specify the expected VM status:
 ```
 ./check_pve.py -u <API_USER> -p <API_PASSWORD> -e <API_ENDPOINT> -m vm --name test-vm --expected-vm-status stopped
-OK - VM 'test-vm' is not running
-
+OK - VM 'test-vm' is stopped on node 'node1'
 ```
+
+Proxmox VE sets the status of a stopped VM to `prelaunch` during a backup. Accept both with `--expected-vm-status stopped,prelaunch`.
 
 For host-alive checks without gathering performance data, use `vm_status` instead of `vm`. The parameters are the same as with `vm`.
 

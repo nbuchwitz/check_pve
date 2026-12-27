@@ -477,7 +477,7 @@ class CheckPVE:
 
     def _check_guest(self, only_status: bool = False) -> None:
         idx = self.options.name or self.options.vmid
-        expected_state = self.options.expected_vm_status or "running"
+        expected_states = self.options.expected_vm_status or ["running"]
         url = self.get_url(
             "cluster/resources",
         )
@@ -495,22 +495,23 @@ class CheckPVE:
                 if vm["type"] == "lxc":
                     vm_type = "LXC"
 
-                if vm["status"] != expected_state:
+                if vm["status"] not in expected_states:
                     self.check_message = (
-                        f"{vm_type} '{vm_name}' is {vm['status']} (expected: {expected_state})"
+                        f"{vm_type} '{vm_name}' is {vm['status']} "
+                        f"(expected: {' or '.join(expected_states)})"
                     )
                     if not self.options.ignore_vm_status:
                         status_result = CheckState.CRITICAL
                 else:
                     if self.options.node and self.options.node != vm["node"]:
                         self.check_message = (
-                            f"{vm_type} '{vm_name}' is {expected_state}, "
+                            f"{vm_type} '{vm_name}' is {vm['status']}, "
                             f"but located on node '{vm['node']}' instead of '{self.options.node}'"
                         )
                         status_result = CheckState.WARNING
                     else:
                         self.check_message = (
-                            f"{vm_type} '{vm_name}' is {expected_state} on node '{vm['node']}'"
+                            f"{vm_type} '{vm_name}' is {vm['status']} on node '{vm['node']}'"
                         )
 
                 self.check_result = status_result
@@ -2460,6 +2461,15 @@ class CheckPVE:
         return options
 
     @staticmethod
+    def vm_status_type(value: str) -> List[str]:
+        """Get the list of statuses from the comma separated option value."""
+        statuses = [status.strip().lower() for status in value.split(",")]
+        if "" in statuses:
+            raise argparse.ArgumentTypeError(f"empty status in '{value}'")
+
+        return statuses
+
+    @staticmethod
     def _add_pve_options(check_opts: "argparse._ArgumentGroup") -> None:
         """Add the options which only apply to modes of Proxmox VE."""
         check_opts.add_argument(
@@ -2468,8 +2478,10 @@ class CheckPVE:
 
         check_opts.add_argument(
             "--expected-vm-status",
-            choices=("running", "stopped", "paused"),
-            help="Expected VM status",
+            metavar="STATUS",
+            type=CheckPVE.vm_status_type,
+            help="Expected VM status, e.g. running (default), stopped, paused or prelaunch. "
+            "Separate several accepted ones with a comma",
         )
 
         check_opts.add_argument(
