@@ -258,6 +258,17 @@ def service(name: str, state: str, active_state: str) -> Dict[str, Any]:
             "Invalid threshold format",
             id="threshold with trailing garbage",
         ),
+        pytest.param(
+            "-m backup --ignore-pools test",
+            {
+                "cluster/tasks": [],
+                "cluster/backup-info/not-backed-up": [{"vmid": 100}],
+                "pools/test": 403,
+            },
+            1,
+            "Unable to fetch members of pool 'test'",
+            id="pool without permission",
+        ),
     ],
 )
 def test_exit_code_and_output(
@@ -271,6 +282,8 @@ def test_exit_code_and_output(
 
     def fake_get(url: str, **kwargs: Any) -> MagicMock:
         data = api[url.split("/api2/json/")[1]]
+        if isinstance(data, int):
+            return MagicMock(ok=False, status_code=data, reason="error")
         return MagicMock(ok=True, json=lambda: {"data": data})
 
     argv = ["check_pve.py", "-e", "pve", "-u", "icinga@pve", "-t", "id=secret", *shlex.split(args)]
