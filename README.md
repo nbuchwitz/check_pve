@@ -43,7 +43,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 | `zfs-fragmentation` | Fragmentation of ZFS pools | ✓ | ✓ |
 | `zfs-health` | Health of ZFS pools | ✓ | ✓ |
 
-Proxmox VE is the default. Add `--product pbs` for a Proxmox Backup Server.
+Use `check_pve.py` for Proxmox VE and `check_pbs.py` for a Proxmox Backup Server. `check_pbs.py` is a shortcut for `check_pve.py --product pbs` and needs `check_pve.py` in the same directory.
 
 ## Setup
 
@@ -199,7 +199,7 @@ WARNING  SDN.Audit or SDN.Use on /sdn/zones/localnetwork is missing
 ...
 ```
 
-For a Proxmox Backup Server, add `--product pbs`.
+For a Proxmox Backup Server, use `check_pbs.py`.
 
 The output contains hints for errors and the commands to add missing privileges. The exit code is 1 if anything failed. Missing optional privileges are only a warning.
 
@@ -223,7 +223,7 @@ icingacli director basket restore --verbose < pve.json
 
 The service sets are split into two parts - one for cluster wide checks (e.g., `pve-cluster` or `pve-ceph-health`) and one for per-host checks. This makes it easier to schedule downtimes during maintenances on one host. Therefore, add the `Proxmox` service set to all of your hosts and add the `Proxmox-Clusterwide` service set to only one of them.
 
-For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`.
+For a Proxmox Backup Server, use the service set `Proxmox-Backup-Server`. Without the Director, set `vars.pve_product = "pbs"` on the host, see `service.conf`. Icinga only needs `check_pve.py`.
 
 ### CLI Usage
 
@@ -244,8 +244,8 @@ Check command for Proxmox VE via API
 options:
   -h, --help            show this help message and exit
   --version             Show version of check command
-  --product {pve,pbs}   Proxmox VE (pve, default) or Proxmox Backup Server (pbs). The available modes and options
-                        depend on it, see --product pbs --help
+  --product {pve,pbs}   Proxmox VE (pve) or Proxmox Backup Server (pbs). The available modes and options depend on
+                        it, see --product pbs --help (default: pve)
 
 API Options:
   -e, -H, --api-endpoint API_ENDPOINT
@@ -297,10 +297,10 @@ Check Options:
 
 #### Proxmox Backup Server
 
-Add `--product pbs` to each call. The default port is 8007 and `--node` is not needed. All options are listed by:
+The default port is 8007 and `--node` is not needed. List all options with:
 
 ```
-./check_pve.py --product pbs --help
+./check_pbs.py --help
 ```
 
 ## Check examples
@@ -602,10 +602,10 @@ WARNING - 1 certificate(s) expiring soon: node1/pveproxy-ssl.pem expires in 45 d
 
 ### Proxmox Backup Server
 
-The modes which support both products work as shown above, but with `--product pbs` and without `--node`:
+The modes which support both products work as shown above, but with `check_pbs.py` and without `--node`:
 
 ```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m memory
+./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m memory
 OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 ```
 
@@ -613,7 +613,7 @@ OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 
 Check availability and usage of datastores:
 ```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7
+./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m datastore -w usage:80,days_left:30 -c usage:90,days_left:7
 WARNING - 1 of 2 datastores have problems:
 - store1: 53.74 % used
 - store2: 71.2 % used, estimated to be full in 21 days (WARNING)|usage_store1=53.74%;80.0;90.0;0; usage_store2=71.2%;80.0;90.0;0; days_left_store2=21;30.0:;7.0:;0;
@@ -629,7 +629,7 @@ A datastore in maintenance mode is a WARNING, one which is not mounted is CRITIC
 
 Check the last run of all garbage collection, prune, verify and sync jobs:
 ```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m jobs
+./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m jobs
 CRITICAL - The last run of 1 of 4 jobs failed:
 - Verify (store1, v-1cd58ab4-526e): verification failed - please check the log for details|failed_jobs=1;;;0;4
 ```
@@ -640,7 +640,7 @@ The alert remains until the job succeeds. Interrupted jobs with the state `unkno
 
 Check for failed backups within the last 24 hours, or another time frame in seconds with `-c`:
 ```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
+./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup
 OK - 12 backup tasks successful, 0 backup tasks failed within the last 86400.0s
 ```
 
@@ -650,7 +650,7 @@ Backups which were never started are only noticed by `backup-age`.
 
 Check the last backup of each guest and host in all namespaces (thresholds are specified in seconds):
 ```
-./check_pve.py --product pbs -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup-age -w 172800 -c 604800
+./check_pbs.py -u <API_USER> -t <API_TOKEN> -e <API_ENDPOINT> -m backup-age -w 172800 -c 604800
 WARNING - 1 of 12 last backups are too old:
 - store1:vm/122: 3.1 days (WARNING)|oldest_backup=267840s;172800.0;604800.0;0;
 ```

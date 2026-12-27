@@ -2,6 +2,7 @@
 
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1128,6 +1129,14 @@ def test_icinga_command_has_all_options(filename: str, capsys: pytest.CaptureFix
         if not any(f'"{name}"' in config for name in re.findall(r"(?<!\S)--?[\w-]+", option))
     ]
     assert set(missing) == {"-h, --help", "--version", "--check-setup"}
+
+
+def test_check_pbs() -> None:
+    """Check that the shortcut uses the Backup Server by default."""
+    script = Path(__file__).parent.parent / "check_pbs.py"
+    result = subprocess.run([str(script), "--help"], capture_output=True, text=True)
+    assert result.returncode == 0
+    assert "(default: 8007)" in result.stdout
 
 
 def test_readme_lists_all_modes() -> None:
