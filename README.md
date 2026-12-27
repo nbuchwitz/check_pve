@@ -672,6 +672,8 @@ You can either specify a threshold for warning or critical which is applied to a
 OK - VM 'test-vm' is running on 'node1'|cpu=1.85%;50.0; memory=40.33%;50.0;80.0
 ```
 
+An unknown name results in UNKNOWN and a list of the available ones.
+
 ### Could not connect to PVE API: Failed to resolve hostname
 
 Verify that your DNS server can resolve the Proxmox hostname.
