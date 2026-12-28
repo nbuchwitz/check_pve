@@ -18,14 +18,14 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 ## Quick start
 
 1. [Install](#installation) the check command on your monitoring host.
-2. Create an [API user](#api-user) with a token.
+2. Create an [API user](#api-user) with a token and store it in a [file](#token-file).
 3. Test the connection, the login and the privileges:
    ```
-   ./check_pve.py -e <API_ENDPOINT> -u monitoring@pve -t monitoring=<SECRET> --check-setup
+   ./check_pve.py -e <API_ENDPOINT> -u monitoring@pve -T <TOKEN_FILE> --check-setup
    ```
 4. Run your first check:
    ```
-   ./check_pve.py -e <API_ENDPOINT> -u monitoring@pve -t monitoring=<SECRET> -m cluster
+   ./check_pve.py -e <API_ENDPOINT> -u monitoring@pve -T <TOKEN_FILE> -m cluster
    OK - Cluster 'proxmox1' is healthy|nodes_total=3;;;0; nodes_online=3;;;0;
    ```
 5. Add the checks to [Icinga 2](#icinga-2).
@@ -33,7 +33,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 For a Proxmox Backup Server, use `check_pbs.py` instead:
 
 ```
-./check_pbs.py -e <API_ENDPOINT> -u monitoring@pbs -t monitoring=<SECRET> -m memory
+./check_pbs.py -e <API_ENDPOINT> -u monitoring@pbs -T <TOKEN_FILE> -m memory
 OK - Memory usage is 25.0 %|usage=25.0%;;;0; used=4096.0MiB;;;0;16384.0
 ```
 
@@ -144,9 +144,9 @@ docker exec check_pve python check_pve.py <OPTIONS>
    pveum acl modify / --roles Monitoring --tokens 'monitoring@pve!monitoring'
    ```
 
-Now log in with `-u monitoring@pve -t monitoring=<SECRET>`.
+Store the token in a [file](#token-file) and log in with `-u monitoring@pve -T <TOKEN_FILE>`.
 
-To use a password instead of a token, set it with `pveum passwd monitoring@pve`, assign the role only to the user and log in with `-u monitoring@pve -p <PASSWORD>`.
+To use a password instead of a token, set it with `pveum passwd monitoring@pve`, assign the role only to the user and log in with `-u monitoring@pve -P <PASSWORD_FILE>`.
 
 #### Optional privileges
 
@@ -184,6 +184,19 @@ proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs'
 proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs!monitoring'
 ```
 
+### Token file
+
+A token file is the preferred way to log in. Only the user of your monitoring system should be able to read it, for example `nagios` on Debian or `icinga` on RHEL:
+
+```
+install -m 0600 -o nagios /dev/null /etc/icinga2/pve-token
+vi /etc/icinga2/pve-token
+```
+
+The file contains the token as `monitoring=<SECRET>`. For a password, use `-P` with a file in the same way.
+
+Consider `-t` and `-p` deprecated for security reasons. They expose the secret in the process list and in the command line which Icinga records.
+
 ### API certificate
 
 If your monitoring host does not trust the certificate, copy one of these files to it and set the copy with `--ca-file`:
@@ -202,7 +215,7 @@ With `--insecure`, an attacker in the network can read the credentials.
 `--check-setup` tests the connection, the login and the privileges. For problems it shows hints and the commands to add missing privileges:
 
 ```
-./check_pve.py -e <API_ENDPOINT> -u <API_USER> -t <API_TOKEN> --check-setup
+./check_pve.py -e <API_ENDPOINT> -u <API_USER> -T <TOKEN_FILE> --check-setup
 OK       Connected to pve.example.com
 OK       Certificate is valid
 OK       Logged in as monitoring@pve
@@ -260,10 +273,10 @@ For a Proxmox Backup Server, set `vars.pve_product = "pbs"` on the host as in `s
 | `-e`, `--api-endpoint` | Hostname or IP address of the API |
 | `--api-port` | Port of the API (default: 8006, Proxmox Backup Server: 8007) |
 | `-u`, `--username` | API user with its realm, for example `monitoring@pve` |
-| `-t`, `--api-token` | API token as `TOKEN_ID=TOKEN_SECRET` |
-| `-T`, `--api-token-file` | File with the API token |
-| `-p`, `--password` | Password |
+| `-T`, `--api-token-file` | [File](#token-file) with the API token as `TOKEN_ID=TOKEN_SECRET` (preferred) |
 | `-P`, `--password-file` | File with the password |
+| `-t`, `--api-token` | API token (deprecated, use `-T`) |
+| `-p`, `--password` | Password (deprecated, use `-P`) |
 | `--ca-file` | File with the CA of the [certificate](#api-certificate) |
 | `-k`, `--insecure` | Do not verify the certificate |
 | `--follow-redirects` | Follow redirects to other HTTPS addresses, which also receive the credentials |
@@ -292,7 +305,7 @@ OK - VM 'test-vm' is running on node 'node1'|cpu=1.85%;;50.0;0; memory=40.33%;50
 
 ## Checks in detail
 
-The examples leave out the connection options `-e`, `-u` and `-t`. Modes which support both products work the same with `check_pbs.py`, but without `--node`:
+The examples leave out the connection options `-e`, `-u` and `-T`. Modes which support both products work the same with `check_pbs.py`, but without `--node`:
 
 ```
 ./check_pbs.py ... -m memory

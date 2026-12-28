@@ -1234,7 +1234,7 @@
             "uuid": "e9923871-f05d-4cf6-b2b3-66bc2c85e577",
             "varname": "pve_password",
             "caption": "PVE: Password",
-            "description": "API user password",
+            "description": "API user password (deprecated, use pve_password_file)",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {
@@ -1246,7 +1246,7 @@
             "uuid": "2118bce6-a8ed-4ba5-8ea8-25d4767b808a",
             "varname": "pve_token",
             "caption": "PVE: Token",
-            "description": "API user token in the format <TOKEN_NAME>=<TOKEN_SECRET>",
+            "description": "API user token in the format <TOKEN_NAME>=<TOKEN_SECRET> (deprecated, use pve_token_file)",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {

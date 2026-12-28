@@ -2470,7 +2470,12 @@ def parse_args(
     )
 
     group = api_opts.add_mutually_exclusive_group()
-    group.add_argument("-p", "--password", dest="api_password", help=f"{short} API user password")
+    group.add_argument(
+        "-p",
+        "--password",
+        dest="api_password",
+        help=f"{short} API user password (deprecated, use -P)",
+    )
     group.add_argument(
         "-P",
         "--password-file",
@@ -2481,7 +2486,7 @@ def parse_args(
         "-t",
         "--api-token",
         dest="api_token",
-        help=f"{short} API token (format: TOKEN_ID=TOKEN_SECRET)",
+        help=f"{short} API token (format: TOKEN_ID=TOKEN_SECRET, deprecated, use -T)",
     )
     group.add_argument(
         "-T",
