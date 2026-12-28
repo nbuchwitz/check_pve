@@ -1,6 +1,9 @@
 on: [push, pull_request]
 name: Linter
 
+permissions:
+  contents: read
+
 jobs:
   build:
     if:
