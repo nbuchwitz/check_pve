@@ -184,6 +184,19 @@ proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs'
 proxmox-backup-manager acl update /remote RemoteAudit --auth-id 'monitoring@pbs!monitoring'
 ```
 
+### API certificate
+
+If your monitoring host does not trust the certificate, copy one of these files to it and set the copy with `--ca-file`:
+
+- Proxmox VE: `/etc/pve/pve-root-ca.pem`
+- Proxmox Backup Server with a self-signed certificate: `/etc/proxmox-backup/proxy.pem`
+
+The certificate has to contain the name or IP address you use as API endpoint.
+
+The error `CA cert does not include key usage extension` comes from an old Proxmox VE CA, which Python 3.13 and newer can reject. Update pve-cluster to 9.1.8 or newer, run `pvecm updatecerts` and copy the CA again.
+
+With `--insecure`, an attacker in the network can read the credentials.
+
 ### Test the setup
 
 `--check-setup` tests the connection, the login and the privileges. For problems it shows hints and the commands to add missing privileges:
@@ -251,6 +264,7 @@ For a Proxmox Backup Server, set `vars.pve_product = "pbs"` on the host as in `s
 | `-T`, `--api-token-file` | File with the API token |
 | `-p`, `--password` | Password |
 | `-P`, `--password-file` | File with the password |
+| `--ca-file` | File with the CA of the [certificate](#api-certificate) |
 | `-k`, `--insecure` | Do not verify the certificate |
 | `--follow-redirects` | Follow redirects to other HTTPS addresses, which also receive the credentials |
 | `-m`, `--mode` | [Check mode](#check-modes) |
@@ -635,6 +649,7 @@ Start with [`--check-setup`](#test-the-setup).
 | Message | Solution |
 |---------|----------|
 | `Could not connect to PVE API: Failed to resolve hostname` | Verify that your DNS server can resolve the Proxmox hostname. |
+| `Could not connect to PVE API: Certificate validation failed` | Check the reason in parentheses and the CA set with `--ca-file`, see [API certificate](#api-certificate). |
 | `API request was redirected` | Set the endpoint and port to the target of the redirect. If you trust all targets, you can use `--follow-redirects` instead. |
 | `Could not connect to PVE API: Proxy connection failed` | Check `HTTP_PROXY` and `HTTPS_PROXY`. The proxy may block connections to port 8006. |
 

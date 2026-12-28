@@ -102,6 +102,10 @@
                     "required": true,
                     "value": "$pve_host$"
                 },
+                "--ca-file": {
+                    "description": "PEM file with the CA certificates to verify the HTTPS certificate",
+                    "value": "$pve_ca_file$"
+                },
                 "-k": {
                     "description": "Do not verify the HTTPS certificate",
                     "set_if": "$pve_insecure_connection$",
@@ -289,6 +293,11 @@
                 },
                 {
                     "datafield_id": 29,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 31,
                     "is_required": "n",
                     "var_filter": null
                 },
@@ -1423,6 +1432,16 @@
             "caption": "PVE: Absolute thresholds",
             "description": "Use the configured unit for values and thresholds (default: MiB)",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "31": {
+            "uuid": "ee7f3776-f83d-4ae1-bef2-e6a49c3bad32",
+            "varname": "pve_ca_file",
+            "caption": "PVE: CA File",
+            "description": "PEM file with the CA certificates to verify the HTTPS certificate",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeString",
             "format": null,
             "settings": {},
             "category": null
