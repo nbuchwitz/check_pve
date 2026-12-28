@@ -104,6 +104,22 @@ def test_redirect_is_not_followed(
     assert [request.url.split("/")[2] for request in sent] == ["mock-endpoint:8006"]
 
 
+def test_netrc_does_not_replace_token(
+    http_api: Tuple[ProxmoxAPI, List[requests.PreparedRequest]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ignore credentials for the host in ~/.netrc."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine mock-endpoint login other password other\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    api, sent = http_api
+    api.login()
+    with pytest.raises(RequestError):
+        api.get("version")
+    assert sent[0].headers["Authorization"] == "PVEAPIToken=user@pve!id=secret"
+
+
 def test_token_whitespace(api: ProxmoxAPI) -> None:
     """Remove whitespace around the token."""
     api.options.api_token = " id=secret\n"
