@@ -32,6 +32,7 @@ import sys
 from collections import Counter
 from time import monotonic
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple, Union
+from urllib.parse import urljoin, urlsplit
 
 try:
     import argparse
@@ -51,6 +52,9 @@ VERSION = "2.0.0"
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
 BACKUP_AGE_TIMEOUT = 45
+
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+MAX_REDIRECTS = 5
 
 # Seconds a backup job may take to start
 BACKUP_START_TOLERANCE = 300
@@ -245,16 +249,32 @@ class ProxmoxAPI:
     def _request(
         self, send: Callable, path: str, **kwargs: Union[Dict, float, None]
     ) -> Union[Dict, List]:
-        try:
-            response = send(
-                f"https://{self.options.api_endpoint}:{self.options.api_port}/api2/json/{path}",
-                verify=not self.options.api_insecure,
-                cookies=self.cookies,
-                headers=self.headers,
-                **kwargs,
+        url = f"https://{self.options.api_endpoint}:{self.options.api_port}/api2/json/{path}"
+        response = self._send(send, url, **kwargs)
+        for _ in range(MAX_REDIRECTS):
+            if response.status_code not in REDIRECT_CODES or not self.options.follow_redirects:
+                break
+            url = urljoin(url, response.headers.get("Location", ""))
+            if not url.startswith("https://"):
+                raise RequestError("API redirects to an address without HTTPS")
+            # The new address already contains the parameters
+            kwargs.pop("params", None)
+            if response.status_code == 303:
+                # The result is at the new address, which must not get the password
+                send = requests.get
+                kwargs.pop("data", None)
+            response = self._send(send, url, **kwargs)
+
+        if response.status_code in REDIRECT_CODES:
+            if self.options.follow_redirects:
+                raise RequestError("API request was redirected too often")
+            target = urlsplit(urljoin(url, response.headers.get("Location", "")))
+            # Without credentials
+            host = _redact(target.netloc.rpartition("@")[2], self.options)
+            raise RequestError(
+                f"API request was redirected to {target.scheme}://{host}. "
+                "Check --api-endpoint and --api-port or use --follow-redirects"
             )
-        except requests.exceptions.RequestException as e:
-            raise NoResponseError(self._get_connection_error(e)) from e
 
         if response.ok:
             try:
@@ -280,6 +300,22 @@ class ProxmoxAPI:
                 message += f" ({_redact(response.reason.strip(), self.options)})"
 
         raise RequestError(message, response.status_code)
+
+    def _send(
+        self, send: Callable, url: str, **kwargs: Union[Dict, float, None]
+    ) -> requests.Response:
+        """Send a request with the credentials, without following redirects."""
+        try:
+            return send(
+                url,
+                verify=not self.options.api_insecure,
+                allow_redirects=False,
+                cookies=self.cookies,
+                headers=self.headers,
+                **kwargs,
+            )
+        except requests.exceptions.RequestException as e:
+            raise NoResponseError(self._get_connection_error(e)) from e
 
     def _get_connection_error(self, error: requests.exceptions.RequestException) -> str:
         """Get the message for a failed connection."""
@@ -2447,6 +2483,15 @@ def parse_args(
         action="store_true",
         default=False,
         help="Don't verify HTTPS certificate",
+    )
+
+    api_opts.add_argument(
+        "--follow-redirects",
+        dest="follow_redirects",
+        action="store_true",
+        default=False,
+        help="Follow redirects of the API to other HTTPS addresses. "
+        "They also receive the credentials",
     )
 
     check_opts = p.add_argument_group("Check Options")

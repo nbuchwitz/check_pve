@@ -107,6 +107,11 @@
                     "set_if": "$pve_insecure_connection$",
                     "set_if_format": "string"
                 },
+                "--follow-redirects": {
+                    "description": "Follow redirects of the API to other HTTPS addresses, which also receive the credentials",
+                    "set_if": "$pve_follow_redirects$",
+                    "set_if_format": "string"
+                },
                 "-m": {
                     "description": "Check mode (cluster, version, updates, subscription, storage, cpu, memory, io_wait, vm, replication)",
                     "required": true,
@@ -284,6 +289,11 @@
                 },
                 {
                     "datafield_id": 29,
+                    "is_required": "n",
+                    "var_filter": null
+                },
+                {
+                    "datafield_id": 32,
                     "is_required": "n",
                     "var_filter": null
                 }
@@ -1412,6 +1422,16 @@
             "varname": "pve_thresholds_mb",
             "caption": "PVE: Absolute thresholds",
             "description": "Use the configured unit for values and thresholds (default: MiB)",
+            "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
+            "format": null,
+            "settings": {},
+            "category": null
+        },
+        "32": {
+            "uuid": "31996fcc-4f74-4b6c-aefc-26f4df723776",
+            "varname": "pve_follow_redirects",
+            "caption": "PVE: Follow Redirects?",
+            "description": "Follow redirects of the API to other HTTPS addresses, which also receive the credentials",
             "datatype": "Icinga\\Module\\Director\\DataType\\DataTypeBoolean",
             "format": null,
             "settings": {},

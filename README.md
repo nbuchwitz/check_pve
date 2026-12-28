@@ -252,6 +252,7 @@ For a Proxmox Backup Server, set `vars.pve_product = "pbs"` on the host as in `s
 | `-p`, `--password` | Password |
 | `-P`, `--password-file` | File with the password |
 | `-k`, `--insecure` | Do not verify the certificate |
+| `--follow-redirects` | Follow redirects to other HTTPS addresses, which also receive the credentials |
 | `-m`, `--mode` | [Check mode](#check-modes) |
 | `-n`, `--node` | Node to check, not needed for Proxmox Backup Server |
 | `-w`, `--warning` | Limit for WARNING, see [thresholds](#thresholds) |
@@ -634,6 +635,7 @@ Start with [`--check-setup`](#test-the-setup).
 | Message | Solution |
 |---------|----------|
 | `Could not connect to PVE API: Failed to resolve hostname` | Verify that your DNS server can resolve the Proxmox hostname. |
+| `API request was redirected` | Set the endpoint and port to the target of the redirect. If you trust all targets, you can use `--follow-redirects` instead. |
 | `Could not connect to PVE API: Proxy connection failed` | Check `HTTP_PROXY` and `HTTPS_PROXY`. The proxy may block connections to port 8006. |
 
 ## Contributing
