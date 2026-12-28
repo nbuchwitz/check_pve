@@ -5,7 +5,7 @@
 # check_pve.py - A check plugin for Proxmox Virtual Environment (PVE).
 # Copyright (C) 2018-2026  Nicolai Buchwitz <nb@tipi-net.de>
 #
-# Version: 2.0.0
+# Version: 2.1.0
 #
 # ------------------------------------------------------------------------------
 # This program is free software; you can redistribute it and/or
@@ -48,7 +48,7 @@ except ImportError as e:
     print(f"UNKNOWN - Missing python module: {str(e)}")
     sys.exit(3)
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # Timeout for API requests in seconds
 CHECK_API_TIMEOUT = 30
