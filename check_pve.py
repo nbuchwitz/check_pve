@@ -218,8 +218,12 @@ class ProxmoxAPI:
             ticket = self._request(requests.post, "access/ticket", data=data, timeout=5)["ticket"]
             self.cookies[f"{self.product.short}AuthCookie"] = ticket
         elif options.api_token is not None:
+            options.api_token = options.api_token.strip()
             secret = options.api_token.replace("=", self.product.token_separator, 1)
             token = f"{options.api_user}!{secret}"
+            # requests shows invalid headers in its error message
+            if not token.isprintable():
+                raise RequestError("Username or API token contains invalid characters")
             self.headers["Authorization"] = f"{self.product.short}APIToken={token}"
 
     @staticmethod
@@ -273,7 +277,7 @@ class ProxmoxAPI:
         else:
             message += f"HTTP error code was {response.status_code}"
             if response.reason:
-                message += f" ({response.reason.strip()})"
+                message += f" ({_redact(response.reason.strip(), self.options)})"
 
         raise RequestError(message, response.status_code)
 
@@ -309,7 +313,7 @@ class ProxmoxAPI:
         elif "connection refused" in text:
             reason = "Connection refused"
 
-        return f"Could not connect to {self.product.short} API: {reason}"
+        return f"Could not connect to {self.product.short} API: {_redact(reason, self.options)}"
 
 
 class Privilege(NamedTuple):
@@ -2582,8 +2586,21 @@ def parse_args(
     return options
 
 
+def _redact(text: str, options: Optional[argparse.Namespace]) -> str:
+    """Remove the password and the token secret from a text."""
+    if options is None:
+        return text
+
+    token_secret = (options.api_token or "").partition("=")[2]
+    for secret in (options.api_password, options.api_token, token_secret):
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
 def main(default_product: str = "pve") -> None:
     """Run the check and report unexpected errors as UNKNOWN."""
+    options = None
     try:
         options = parse_args(default_product=default_product)
         if options.api_insecure:
@@ -2591,7 +2608,8 @@ def main(default_product: str = "pve") -> None:
 
         CheckPVE(options, ProxmoxAPI(options)).run()
     except Exception as e:
-        exit_with_state(CheckState.UNKNOWN, f"Unexpected error: {type(e).__name__}: {e}")
+        message = _redact(f"{type(e).__name__}: {e}", options)
+        exit_with_state(CheckState.UNKNOWN, f"Unexpected error: {message}")
 
 
 if __name__ == "__main__":
