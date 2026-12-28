@@ -309,6 +309,8 @@ class ProxmoxAPI:
             return send(
                 url,
                 verify=not self.options.api_insecure,
+                # Keep ~/.netrc from replacing the API token
+                auth=lambda request: request,
                 allow_redirects=False,
                 cookies=self.cookies,
                 headers=self.headers,
