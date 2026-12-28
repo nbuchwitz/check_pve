@@ -1,8 +1,9 @@
 """API login and error reporting."""
 
 import sys
+from io import BytesIO
 from pathlib import Path
-from typing import List
+from typing import Iterator, List, Optional, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -69,6 +70,40 @@ def test_password_file(api: ProxmoxAPI, tmp_path: Path) -> None:
     assert post.call_args.kwargs["data"]["password"] == " secret "
 
 
+@pytest.fixture
+def http_api(api: ProxmoxAPI) -> Iterator[Tuple[ProxmoxAPI, List[requests.PreparedRequest]]]:
+    """Client which gets a redirect for each request, and the recorded requests."""
+    sent = []
+
+    def send(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **kwargs: object
+    ) -> requests.Response:
+        sent.append(request)
+        response = requests.Response()
+        response.status_code = 307
+        response.headers["Location"] = "http://user:password@other.example/"
+        response.url = request.url
+        response.request = request
+        response.raw = BytesIO()
+        return response
+
+    with patch("requests.adapters.HTTPAdapter.send", send):
+        yield api, sent
+
+
+@pytest.mark.parametrize("password", [None, "secret"])
+def test_redirect_is_not_followed(
+    http_api: Tuple[ProxmoxAPI, List[requests.PreparedRequest]], password: Optional[str]
+) -> None:
+    """Do not send credentials to the target of a redirect."""
+    api, sent = http_api
+    api.options.api_password = password
+    with pytest.raises(RequestError, match="API request was redirected to http://other.example. "):
+        api.login()
+        api.get("version")
+    assert [request.url.split("/")[2] for request in sent] == ["mock-endpoint:8006"]
+
+
 def test_token_whitespace(api: ProxmoxAPI) -> None:
     """Remove whitespace around the token."""
     api.options.api_token = " id=secret\n"
@@ -110,3 +145,73 @@ def test_api_errors_hide_secret(api: ProxmoxAPI) -> None:
         with patch("check_pve.requests.get", side_effect=[result]):
             with pytest.raises(RequestError, match="Bad token <redacted>"):
                 api.get("version")
+
+
+@pytest.mark.parametrize("password", [None, "secret"])
+def test_follow_redirects(api: ProxmoxAPI, password: Optional[str]) -> None:
+    """Send the same request with the credentials to the target of a redirect."""
+    api.options.follow_redirects = True
+    api.options.api_password = password
+    sent = []
+
+    def send(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **kwargs: object
+    ) -> requests.Response:
+        sent.append(request)
+        response = requests.Response()
+        response.url = request.url
+        response.request = request
+        response.raw = BytesIO(b'{"data": {"ticket": "ticket"}}')
+        response.status_code = 200
+        if "mock-endpoint" in request.url:
+            response.status_code = 302
+            response.headers["Location"] = request.url.replace("mock-endpoint", "other")
+        return response
+
+    with patch("requests.adapters.HTTPAdapter.send", send):
+        api.login()
+        api.get("tasks", params={"limit": 5})
+
+    assert sent[-1].url == "https://other:8006/api2/json/tasks?limit=5"
+    if password:
+        assert [request.method for request in sent] == ["POST", "POST", "GET", "GET"]
+        assert sent[1].body == sent[0].body
+        assert sent[-1].headers["Cookie"] == "PVEAuthCookie=ticket"
+    else:
+        assert sent[-1].headers["Authorization"] == "PVEAPIToken=user@pve!id=secret"
+
+
+def test_see_other_does_not_resend_password(api: ProxmoxAPI) -> None:
+    """Get the result of the login from the target of a 303 redirect."""
+    api.options.follow_redirects = True
+    api.options.api_password = "secret"
+    redirect = requests.Response()
+    redirect.status_code = 303
+    redirect.headers["Location"] = "https://other/ticket"
+    with patch("check_pve.requests.post", return_value=redirect) as post, patch(
+        "check_pve.requests.get"
+    ) as get:
+        get.return_value.json.return_value = {"data": {"ticket": "ticket"}}
+        api.login()
+    assert post.call_count == 1
+    assert get.call_args.args == ("https://other/ticket",)
+    assert "data" not in get.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "location, message, count",
+    [
+        ("http://other/", "API redirects to an address without HTTPS", 1),
+        ("/loop", "API request was redirected too often", 6),
+    ],
+)
+def test_rejected_redirects(api: ProxmoxAPI, location: str, message: str, count: int) -> None:
+    """Never send credentials without encryption or follow redirects forever."""
+    api.options.follow_redirects = True
+    response = requests.Response()
+    response.status_code = 307
+    response.headers["Location"] = location
+    with patch("check_pve.requests.get", return_value=response) as get:
+        with pytest.raises(RequestError, match=message):
+            api.get("version")
+    assert get.call_count == count
