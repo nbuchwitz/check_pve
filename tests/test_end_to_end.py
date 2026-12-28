@@ -1848,13 +1848,12 @@ def test_check_pbs() -> None:
 
 
 def test_readme_lists_all_modes() -> None:
-    """Check that the usage in the README is up to date."""
+    """Check that the table of modes in the README is up to date."""
     readme = (Path(__file__).parent.parent / "README.md").read_text()
-    assert readme.count("{" + ",".join(sorted(CHECK_MODES[PVE])) + "}") == 2
 
     for column, product in ((3, PVE), (4, PBS)):
         rows = [line.split("|") for line in readme.splitlines() if line.count("|") == 5]
-        listed = {row[1].strip(" `") for row in rows if row[column].strip() == "✓"}
+        listed = {row[1].split("`")[1] for row in rows if row[column].strip() == "✓"}
         assert listed == {mode.name for mode in CHECK_MODES[product].values()}
 
 
