@@ -9,7 +9,9 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from check_pve import ProxmoxAPI, RequestError, main
+from check_pve import ProxmoxAPI, RequestError, main, parse_args
+
+ARGS = ["-e", "host", "-u", "user@pve", "-t", "id=secret", "-m", "version"]
 
 
 @pytest.mark.parametrize(
@@ -20,6 +22,13 @@ from check_pve import ProxmoxAPI, RequestError, main
             "Certificate validation failed",
         ),
         (requests.ConnectionError("certificate verify failed"), "Certificate validation failed"),
+        (
+            requests.exceptions.SSLError(
+                "(Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] "
+                "certificate verify failed: self-signed certificate (_ssl.c:1081)')))"
+            ),
+            "Certificate validation failed (self-signed certificate)",
+        ),
         (
             requests.ConnectionError(
                 "Failed to establish a new connection: [Errno -2] Name or service not known"
@@ -161,6 +170,33 @@ def test_api_errors_hide_secret(api: ProxmoxAPI) -> None:
         with patch("check_pve.requests.get", side_effect=[result]):
             with pytest.raises(RequestError, match="Bad token <redacted>"):
                 api.get("version")
+
+
+def test_ca_file() -> None:
+    """Verify the certificate with the given CA."""
+    path = requests.certs.where()
+    api = ProxmoxAPI(parse_args([*ARGS, "--ca-file", path]))
+    with patch("check_pve.requests.get") as get:
+        api.get("version")
+    assert get.call_args.kwargs["verify"] == path
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--ca-file", "/missing.pem"], "Could not read CA file '/missing.pem': No such file"),
+        (["--ca-file", __file__], "does not contain valid certificates"),
+        # requests does not verify the certificate if the path is empty
+        (["--ca-file", ""], "Could not read CA file ''"),
+        (["--ca-file", "/ca.pem", "-k"], "not allowed with argument --ca-file"),
+    ],
+)
+def test_invalid_ca_file(args: List[str], message: str, capsys: pytest.CaptureFixture) -> None:
+    """Never fall back to an unverified connection."""
+    with pytest.raises(SystemExit) as result:
+        parse_args([*ARGS, *args])
+    assert result.value.code == 3
+    assert message in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("password", [None, "secret"])

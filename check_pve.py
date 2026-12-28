@@ -28,6 +28,7 @@
 import math
 import os
 import re
+import ssl
 import sys
 from collections import Counter
 from time import monotonic
@@ -308,7 +309,7 @@ class ProxmoxAPI:
         try:
             return send(
                 url,
-                verify=not self.options.api_insecure,
+                verify=self.options.api_ca_file or not self.options.api_insecure,
                 # Keep ~/.netrc from replacing the API token
                 auth=lambda request: request,
                 allow_redirects=False,
@@ -338,6 +339,9 @@ class ProxmoxAPI:
             or ("ssl" in text and "certificate" in text)
         ):
             reason = "Certificate validation failed"
+            details = re.search(r"certificate verify failed: (.+?)\.? \(_ssl", str(error))
+            if details:
+                reason += f" ({details.group(1)})"
         elif any(
             part in text
             for part in (
@@ -1418,7 +1422,7 @@ class CheckPVE:
         hints = {
             "Failed to resolve": "Check --api-endpoint and the DNS server",
             "Connection": "Check --api-endpoint, --api-port and the firewall",
-            "Certificate": "Trust the CA of the certificate or use --insecure",
+            "Certificate": "Check the CA (--ca-file) and the names in the certificate",
             "Invalid username": "The username needs a realm (e.g. monitoring@"
             f"{self.product.short.lower()}) and the token "
             "the format TOKEN_ID=TOKEN_SECRET",
@@ -2363,6 +2367,14 @@ def _validate_options(p: ArgumentParser, options: argparse.Namespace) -> None:
     if missing:
         p.error(f"The following arguments are required: {', '.join(missing)}")
 
+    if options.api_ca_file is not None:
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(options.api_ca_file)
+        except ssl.SSLError:
+            p.error(f"CA file '{options.api_ca_file}' does not contain valid certificates")
+        except OSError as e:
+            p.error(f"Could not read CA file '{options.api_ca_file}': {e.strerror}")
+
     if options.check_setup:
         return
 
@@ -2478,7 +2490,14 @@ def parse_args(
         help=f"{short} API token contained in a file (format: TOKEN_ID=TOKEN_SECRET)",
     )
 
-    api_opts.add_argument(
+    tls_group = api_opts.add_mutually_exclusive_group()
+    tls_group.add_argument(
+        "--ca-file",
+        dest="api_ca_file",
+        metavar="FILE",
+        help="Verify the HTTPS certificate with the CA certificates in this PEM file",
+    )
+    tls_group.add_argument(
         "-k",
         "--insecure",
         dest="api_insecure",
