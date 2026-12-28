@@ -1,12 +1,14 @@
 """API login and error reporting."""
 
+import sys
 from pathlib import Path
+from typing import List
 from unittest.mock import patch
 
 import pytest
 import requests
 
-from check_pve import ProxmoxAPI, RequestError
+from check_pve import ProxmoxAPI, RequestError, main
 
 
 @pytest.mark.parametrize(
@@ -65,3 +67,46 @@ def test_password_file(api: ProxmoxAPI, tmp_path: Path) -> None:
         post.return_value.json.return_value = {"data": {"ticket": "ticket"}}
         api.login()
     assert post.call_args.kwargs["data"]["password"] == " secret "
+
+
+def test_token_whitespace(api: ProxmoxAPI) -> None:
+    """Remove whitespace around the token."""
+    api.options.api_token = " id=secret\n"
+    api.login()
+    assert api.headers["Authorization"] == "PVEAPIToken=user@pve!id=secret"
+
+
+def test_invalid_token_is_not_shown(api: ProxmoxAPI) -> None:
+    """Reject a line break in the token without showing the secret."""
+    api.options.api_token = "id=sec\nret"
+    with pytest.raises(RequestError) as error:
+        api.login()
+    assert error.value.message == "Username or API token contains invalid characters"
+
+
+@pytest.mark.parametrize("credentials", [["-t", "id=hunter2"], ["-p", "hunter2"]])
+def test_unexpected_error_hides_secret(
+    credentials: List[str], capsys: pytest.CaptureFixture
+) -> None:
+    """Remove credentials from unexpected errors."""
+    argv = ["check_pve.py", "-e", "host", "-u", "user@pve", "-m", "version", *credentials]
+    with patch.object(sys, "argv", argv), patch(
+        "check_pve.CheckPVE.run", side_effect=ValueError("bad value hunter2")
+    ), pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 3
+    assert capsys.readouterr().out == (
+        "UNKNOWN - Unexpected error: ValueError: bad value <redacted>\n"
+    )
+
+
+def test_api_errors_hide_secret(api: ProxmoxAPI) -> None:
+    """Remove credentials which a server or proxy repeats in its error."""
+    api.options.api_token = "id=hunter2"
+    response = requests.Response()
+    response.status_code = 400
+    response.reason = "Bad token hunter2"
+    for result in (response, requests.ConnectionError("Bad token hunter2")):
+        with patch("check_pve.requests.get", side_effect=[result]):
+            with pytest.raises(RequestError, match="Bad token <redacted>"):
+                api.get("version")
