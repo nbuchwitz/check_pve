@@ -1,0 +1,56 @@
+# Used by .github/workflows/packages.yml
+name: check-pve
+version: ${VERSION}
+arch: all
+section: net
+maintainer: Nicolai Buchwitz <nb@tipi-net.de>
+homepage: https://github.com/nbuchwitz/check_pve
+license: GPL-2.0-or-later
+description: |
+  Icinga check command for Proxmox VE and Proxmox Backup Server
+  Checks nodes, guests, storages and backups via the API.
+depends:
+  - python3 (>= 3.9)
+  - python3-requests
+  - python3-packaging
+overrides:
+  rpm:
+    depends:
+      - python3 >= 3.9
+      - python3-requests
+      - python3-packaging
+
+contents:
+  - src: check_pve.py
+    dst: /usr/lib/nagios/plugins/check_pve.py
+    packager: deb
+    file_info:
+      mode: 0755
+  - src: check_pbs.py
+    dst: /usr/lib/nagios/plugins/check_pbs.py
+    packager: deb
+    file_info:
+      mode: 0755
+  - src: check_pve.py
+    dst: /usr/lib64/nagios/plugins/check_pve.py
+    packager: rpm
+    file_info:
+      mode: 0755
+  - src: check_pbs.py
+    dst: /usr/lib64/nagios/plugins/check_pbs.py
+    packager: rpm
+    file_info:
+      mode: 0755
+  # Only documentation, as users may already define the pve command
+  - src: icinga2/*
+    dst: /usr/share/doc/check-pve/icinga2/
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/check-pve/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/check-pve/copyright
+    file_info:
+      mode: 0644

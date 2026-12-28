@@ -17,7 +17,7 @@ Icinga check command for Proxmox VE and Proxmox Backup Server via API
 
 ## Quick start
 
-1. [Install](#installation) the Python modules and copy `check_pve.py` to your monitoring host.
+1. [Install](#installation) the check command on your monitoring host.
 2. Create an [API user](#api-user) with a token.
 3. Test the connection, the login and the privileges:
    ```
@@ -73,6 +73,36 @@ It is a shortcut for `check_pve.py --product pbs` and needs `check_pve.py` in th
 ## Installation
 
 The check command supports **Python 3.9 through 3.15** and needs the modules `requests` and `packaging`.
+
+### Packages
+
+Each [release](https://github.com/nbuchwitz/check_pve/releases) since 2.1.0 provides packages for Debian/Ubuntu and RHEL and its open source derivatives.
+
+Install the latest one on Debian 12, Ubuntu 22.04 and newer:
+
+```
+url=$(wget -qO- https://api.github.com/repos/nbuchwitz/check_pve/releases/latest | grep -o 'https://[^"]*_all\.deb')
+file=${url##*/}
+wget -O "$file" "$url" && apt install "./$file"
+```
+
+On RHEL 9, Rocky Linux 9, AlmaLinux 9 and newer:
+
+```
+dnf install $(curl -s https://api.github.com/repos/nbuchwitz/check_pve/releases/latest | grep -o 'https://[^"]*\.noarch\.rpm')
+```
+
+The packages install the check plugin into `/usr/lib/nagios/plugins`, or `/usr/lib64/nagios/plugins` on RHEL and its derivatives. The [Icinga 2](#icinga-2) examples are installed into `/usr/share/doc/check-pve/icinga2`.
+
+The packages have GitHub build attestations. To verify one before the installation, download it from the release and use the [GitHub CLI](https://cli.github.com):
+
+```
+gh attestation verify <PACKAGE> --repo nbuchwitz/check_pve
+```
+
+### Manual installation
+
+Copy `check_pve.py` to the plugin directory and install the Python modules:
 
 | System | Command |
 |--------|---------|

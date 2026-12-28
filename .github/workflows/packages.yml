@@ -1,0 +1,113 @@
+on:
+  pull_request:
+    paths:
+      - nfpm.yaml
+      - requirements.txt
+      - .github/workflows/packages.yml
+  release:
+    types: [published]
+name: Packages
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      NFPM_VERSION: 2.49.2
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get version
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' check_pve.py)
+          if [ "$GITHUB_EVENT_NAME" = release ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version '$version' in check_pve.py"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install nfpm
+        run: |
+          file=nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/$file"
+          echo "$NFPM_SHA256  $file" | sha256sum -c
+          sudo tar -xzf "$file" -C /usr/local/bin nfpm
+
+      - name: Build packages
+        run: |
+          mkdir dist
+          nfpm package --packager deb --target dist/
+          nfpm package --packager rpm --target dist/
+          cd dist && sha256sum -- *.deb *.rpm | tee SHA256SUMS
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+
+  install:
+    name: Install on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - debian:12
+          - debian:13
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - ubuntu:26.04
+          - rockylinux/rockylinux:9
+          - almalinux:10
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+
+      - name: Install package
+        run: |
+          if command -v apt-get; then
+            apt-get update
+            apt-get install -y --no-install-recommends ./*.deb
+          else
+            dnf install -y ./*.rpm
+          fi
+
+      - name: Run plugin
+        run: |
+          cd /usr/lib*/nagios/plugins
+          ./check_pve.py --version
+          ./check_pbs.py --help
+
+  publish:
+    if: github.event_name == 'release'
+    needs: install
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+
+      - name: Attest packages
+        uses: actions/attest@v4
+        with:
+          subject-checksums: SHA256SUMS
+
+      - name: Attach packages to the release
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
+        env:
+          GH_TOKEN: ${{ github.token }}
